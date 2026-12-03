@@ -1,0 +1,16 @@
+name: validate-plugin
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate manifests, skill and scripts
+        run: sh scripts/validate-plugin.sh
+      - name: Shellcheck helper scripts
+        run: shellcheck scripts/*.sh plugins/two-agents-review/scripts/*.sh

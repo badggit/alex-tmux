@@ -1,0 +1,21 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "alex-tmux",
+  "description": "Marketplace for tmux-driven Claude Code workflows. Ships the two-agents-review plugin.",
+  "version": "1.0.0",
+  "owner": {
+    "name": "badggit"
+  },
+  "plugins": [
+    {
+      "name": "two-agents-review",
+      "displayName": "Two Agents Review",
+      "source": "./plugins/two-agents-review",
+      "description": "One skill, /two-agents-review, that turns the current Claude Code session into a review supervisor for a second Claude Code instance running in another tmux pane. Each cycle the worker runs /review twice in parallel and merges the findings; the supervisor triages every finding (fix, verify first, or reject with a reason), sends the fix request, and waits for the worker to lint, test, commit and push. Repeats for 1 to 5 cycles. Explicit slash-command invocation only.",
+      "author": {
+        "name": "badggit"
+      },
+      "category": "development"
+    }
+  ]
+}
