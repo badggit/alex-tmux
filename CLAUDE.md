@@ -75,5 +75,6 @@ claude plugin validate ./plugins/two-agents-review
 
 ### Git
 
+- The repository is https://github.com/badggit/alex-tmux and uses the SHA-256 object format. A new local repository must be created with `git init --object-format=sha256`; `git clone` picks the format up by itself. `actions/checkout` does not support SHA-256, so the workflow checks out with plain git.
 - Machine-local notes and anything private go to `CLAUDE.local.md` (git-ignored), never to tracked files.
 - Do not commit, push or open pull requests unless asked to. Pull requests are opened as drafts, in English.
