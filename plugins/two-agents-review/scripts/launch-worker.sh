@@ -13,9 +13,12 @@
 # The pane counts as being at a shell prompt only when its root process is a known shell
 # and that shell owns the terminal foreground; a script or program run from the shell,
 # even one named bash or sh, does not count. If the pane runs Claude Code or Codex, the
-# agent must have been started from the pane's interactive shell: an agent that is the
-# pane's root process, or one in a pane created with a start command (its "sh -c" root
-# exits together with the agent), is refused, because exiting it would close the pane.
+# agent must have been started directly from the pane's interactive shell: an agent that
+# is the pane's root process, or one in a pane created with a start command (its "sh -c"
+# root exits together with the agent), is refused, because exiting it would close the
+# pane. So is an agent started from a nested shell (bash inside zsh, poetry shell, nix
+# develop), because after it exits the nested shell, not the pane's shell, would own the
+# foreground; nothing is sent to the pane in that case.
 # The current line of the agent's input box is cleared with C-u, the agent is asked to
 # exit (/exit or /quit), and the script waits for the pane's shell to own the foreground
 # again. Then it cancels any pending shell input with C-c and C-u, types the launch
@@ -33,10 +36,12 @@
 #      agent did not come up, for example "command not found" or a bad flag; reported
 #      as soon as the shell owns the foreground again after a short grace period)
 #   4  REFUSED: the supervisor's own pane, a foreground process that is neither a
-#      supported agent nor the pane's shell prompt (for example a running script), an
-#      agent that is the pane's root process (started with "tmux split-window claude" or
-#      "exec claude", not from a shell), or an agent in a pane created with a start
-#      command (for example "tmux split-window 'cd repo && claude'")
+#      supported agent nor the pane's shell prompt (for example a running script), a
+#      pane whose root process is not a known shell (an agent started with "tmux
+#      split-window claude" or "exec claude", or a wrapper program), an agent started
+#      from a nested shell rather than directly from the pane's shell, or a pane created
+#      with a start command other than a shell with -l, -i, --login or --interactive (for
+#      example "tmux split-window 'cd repo && claude'" or "bash -c ...")
 #   64 usage error, including an invalid model, effort or extra-args value
 set -u
 
@@ -153,6 +158,36 @@ if ! reason=$(check_shell_args "$EXTRA"); then
   usage "extra-args $reason"
 fi
 
+# check_shell_args has already made sure every quote is closed and there are no backslashes,
+# so removing the quote characters gives the words the shell will pass on
+has_no_alt_screen() {
+  ARGS_TO_SPLIT=$1 LC_ALL=C awk 'BEGIN {
+    s = ENVIRON["ARGS_TO_SPLIT"] " "
+    q = ""
+    w = ""
+    in_word = 0
+    n = length(s)
+    for (i = 1; i <= n; i++) {
+      c = substr(s, i, 1)
+      if (q != "") {
+        if (c == q) q = ""
+        else w = w c
+        continue
+      }
+      if (c == " " || c == "\t") {
+        if (in_word && (w == "--no-alt-screen" || index(w, "--no-alt-screen=") == 1)) exit 0
+        w = ""
+        in_word = 0
+        continue
+      }
+      in_word = 1
+      if (c == "\"" || c == "\047") q = c
+      else w = w c
+    }
+    exit 1
+  }'
+}
+
 pane_gone() {
   echo "PANE_GONE pane=$PANE"
   exit 3
@@ -211,17 +246,23 @@ fi
 # A pane created with a command ("tmux split-window 'cd repo && claude'") has a
 # non-interactive "sh -c" root without job control: it owns the foreground while its
 # command runs, so shell_at_prompt cannot tell it from a prompt, and it exits, closing
-# the pane, when that command ends. Only a bare shell name is accepted as a start command.
+# the pane, when that command ends. Only a shell name, alone or with login or interactive
+# flags, is accepted as a start command.
 start_command=$(tmux display-message -p -t "$PANE" '#{pane_start_command}' 2>/dev/null) || pane_gone
 start_command=$(printf '%s' "$start_command" | sed 's/^[[:space:]]*"//; s/"[[:space:]]*$//; s/^[[:space:]]*//; s/[[:space:]]*$//')
 start_ok=yes
-case "$start_command" in
-  "") ;;
-  *[[:space:]]*) start_ok=no ;;
-  *) is_shell "${start_command##*/}" || start_ok=no ;;
-esac
+if [ -n "$start_command" ]; then
+  # A shell name with only login or interactive flags (zsh -l) still gives an interactive
+  # shell that stays open; -c or any other word means a command that ends
+  start_shell=${start_command%%[[:space:]]*}
+  is_shell "${start_shell##*/}" || start_ok=no
+  if printf '%s\n' "${start_command#"$start_shell"}" | tr -s ' \t' '\n' | grep -v '^$' |
+    grep -qvxE -- '-l|-i|--login|--interactive'; then
+    start_ok=no
+  fi
+fi
 if [ "$start_ok" = no ]; then
-  echo "REFUSED pane=$PANE was created with the command '$start_command', so its shell is not interactive and the pane closes when that command ends; use a pane that was opened with a plain shell"
+  echo "REFUSED pane=$PANE was created with the command '$start_command', which is not a shell name with only -l, -i, --login or --interactive, so the pane may not hold an interactive shell and closes when that command ends; use a pane opened with a plain shell"
   exit 4
 fi
 
@@ -233,7 +274,16 @@ if old=$(running_agent); then
   # An agent that is the pane's root process takes the pane with it when it exits
   root=$(root_command)
   if ! is_shell "$root"; then
-    echo "REFUSED pane=$PANE $old is the pane's root process ('${root:-unknown}'), so exiting it would close the pane; start the agent from a shell in that pane"
+    echo "REFUSED pane=$PANE the pane's root process ('${root:-unknown}') is not a known shell, so the pane could not be used once $old exits (and if $old is the root, exiting it would close the pane); start $old from a plain shell in that pane"
+    exit 4
+  fi
+  # After the exit only the root shell counts as back at its prompt, so an agent started
+  # from a nested shell would leave the script waiting on a shell that never qualifies
+  root_pid=$(pane_var pane_pid) || pane_gone
+  agent_pid=$(ps -o tpgid= -p "$root_pid" 2>/dev/null | tr -d ' ')
+  agent_parent=$(ps -o ppid= -p "${agent_pid:-0}" 2>/dev/null | tr -d ' ')
+  if [ -z "$agent_parent" ] || [ "$agent_parent" != "$root_pid" ]; then
+    echo "REFUSED pane=$PANE $old was not started directly from the pane's shell (it runs under a nested shell or another program, for example bash inside zsh, poetry shell or nix develop); exit $old and the nested shell, or start $old directly from the pane's shell"
     exit 4
   fi
   # Safety net only: C-u clears just the current line of the input box, so the supervisor
@@ -268,11 +318,12 @@ if [ "$AGENT" = claude ]; then
 else
   command_line="codex"
   # A repeated flag is an error for the Codex CLI, so it is added only when the flags do
-  # not already carry it in any form: bare, quoted or with a value (--no-alt-screen=true)
-  case "$EXTRA" in
-    *no-alt-screen*) ;;
-    *) command_line="$command_line --no-alt-screen" ;;
-  esac
+  # not already carry it as a word of its own: bare, quoted or with a value
+  # (--no-alt-screen=true). The flags are split into words the way the shell would, so the
+  # text inside a quoted value of another flag does not count.
+  if ! has_no_alt_screen "$EXTRA"; then
+    command_line="$command_line --no-alt-screen"
+  fi
   [ -n "$MODEL" ] && command_line="$command_line -m '$MODEL'"
   [ -n "$EFFORT" ] && command_line="$command_line -c 'model_reasoning_effort=\"$EFFORT\"'"
 fi

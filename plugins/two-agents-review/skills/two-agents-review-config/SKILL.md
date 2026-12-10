@@ -42,7 +42,7 @@ CONFIG checks every value. Model names may only contain letters, digits and `. _
 "${CLAUDE_PLUGIN_ROOT}/scripts/plugin-config.sh" show
 ```
 
-It prints `settings: <path>` and `plugin: <id>`, then one line per setting: `key=value`, a tab, the source (`[default]`, `[set]`, or `[set, invalid: ...]` when a stored value is broken and the default applies), a tab, the allowed values. Exit `3` means jq is missing, the settings file is not valid JSON, or several enabled `two-agents-review@...` plugin ids match and none is `two-agents-review@alex-tmux`: show the error to the user and STOP; do not try to repair the file.
+It prints `settings: <path>` and `plugin: <id>`, then one line per setting: `key=value`, a tab, the source (`[default]`, `[set]`, or `[set, invalid: ...]` when a stored value is broken and the default applies), a tab, the allowed values. Exit `3` means jq is missing, the settings file is not valid JSON, or several enabled `two-agents-review@...` plugin ids match and none is `two-agents-review@alex-tmux`: show the error to the user and STOP; do not try to repair the file. A `warning:` line on stderr means no `two-agents-review@...` plugin is enabled in the user settings file, so the `two-agents-review@alex-tmux` id is used: pass the warning on to the user and go on.
 
 ## Step 2 - Act on the arguments
 

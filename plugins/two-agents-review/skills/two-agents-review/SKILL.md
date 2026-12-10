@@ -79,7 +79,7 @@ These are the user's plugin settings. Claude Code fills them in when the skill l
 | `codex_effort` | [${user_config.codex_effort}] | `medium` | `default`, `minimal`, `low`, `medium`, `high`, `xhigh` |
 | `codex_args` | [${user_config.codex_args}] | empty | extra flags for `codex`; LAUNCH always adds `--no-alt-screen` |
 
-Resolve every setting in this order: an override from the invocation, then the stored value, then the built-in default. An empty value always means the built-in default: Claude Code stores a cleared setting as an empty value. Fall back to the built-in default when the stored value is not one of the allowed values, or the cell shows a literal placeholder instead of a value (an older Claude Code that does not fill in plugin settings). Say in the plan (0.4) which settings fell back and why. Model names may only contain letters, digits and `. _ : @ / - [ ]`; flags must not contain `; & | $ < > ( ) { } \ !`, a backtick or a control character, every quote must be closed, and `* ? [ ] ~ # ^`, and an `=` at the start of a word, must be inside quotes (an apostrophe inside double quotes is fine). The launch script (0.5) rejects anything else.
+Resolve every setting in this order: an override from the invocation, then the stored value, then the built-in default. An empty value always means the built-in default: Claude Code stores a cleared setting as an empty value. Before you check a stored or override value, normalize it the way `/two-agents-review-config` does, so a value that its `show` reports as `[set, normalized: ...]` is used, not replaced by the default: trim leading and trailing spaces; for `default_cycles`, `mode`, `commit_policy`, `keep_ai_attribution`, `wiki_last_only`, `code_review_effort`, `worker_agent`, `restart_worker`, `claude_effort` and `codex_effort` also lowercase it and remove every space (` Review ` becomes `review`, `TRUE` becomes `true`); remove every space in `reviewers`; turn `mode` `fix,review` into `review,fix`; turn `default` in any case into `default` for `claude_model` and `codex_model`. Leave everything else as it is: model names and the `*_args` flags keep their case. Fall back to the built-in default when the normalized value is not one of the allowed values, or the cell shows a literal placeholder instead of a value (an older Claude Code that does not fill in plugin settings). Say in the plan (0.4) which settings fell back and why. Model names may only contain letters, digits and `. _ : @ / - [ ]`; flags must not contain `; & | $ < > ( ) { } \ !`, a backtick or a control character, every quote must be closed, and `* ? [ ] ~ # ^`, and an `=` at the start of a word, must be inside quotes (an apostrophe inside double quotes is fine). The launch script (0.5) rejects anything else.
 
 What the settings mean:
 
@@ -253,7 +253,7 @@ STEP 1. Run these reviewers IN PARALLEL - start all of them before you wait for 
    file:line and a short description. <cycle-context-line> <wiki-instruction>'
    CLI reviewers write into a new directory made with mktemp -d outside the repository;
    delete it after STEP 2. If timeout is not installed, use gtimeout, or run without it
-   and stop waiting after 30 minutes. A reviewer that is not installed is skipped; one
+   and stop waiting after 20 minutes. A reviewer that is not installed is skipped; one
    that fails, times out or returns nothing is reported as failed.
    If no reviewer could run, <fallback>.
 
@@ -307,13 +307,20 @@ IMPORTANT:
 - `claude`:
   ```
   For claude: run a separate Claude Code CLI with its default model in the background:
-  timeout 1800 claude -p '<review prompt>' --permission-mode dontAsk --allowedTools "Read,Grep,Glob,Bash(git diff *),Bash(git log *),Bash(git show *),Bash(git status *),Bash(gh pr diff *),Bash(gh pr view *)" </dev/null > <dir>/claude.md 2>&1
+  timeout 1200 claude -p '<review prompt>' --permission-mode dontAsk --allowedTools "Read,Grep,Glob,Bash(git diff *),Bash(git log *),Bash(git show *),Bash(git status *),Bash(gh pr diff *),Bash(gh pr view *)" </dev/null > <dir>/claude.md 2>&1
   ```
 - `codex`:
   ```
-  For codex: run a separate Codex CLI with its default model in the background:
-  timeout 1800 codex exec --sandbox read-only --ephemeral -o <dir>/codex.md '<review prompt>' </dev/null > <dir>/codex.log 2>&1
+  For codex: its read-only sandbox has no network, so it cannot fetch a PR itself. Before
+  you start the reviewers, save the scope diff from STEP 0 into <dir>/scope.diff (for a
+  PR: gh pr diff <number>, or git diff over the fetched PR head range; for a branch: git
+  diff <base>...HEAD; for the working tree: git diff HEAD). Then run a separate Codex CLI
+  with its default model in the background, with this sentence added to the end of its
+  review prompt: The diff of this scope is in <dir>/scope.diff; read it together with the
+  files of the local checkout, and fetch nothing from the network.
+  timeout 1200 codex exec --sandbox read-only --ephemeral -o <dir>/codex.md '<review prompt>' </dev/null > <dir>/codex.log 2>&1
   ```
+  The `claude` reviewer keeps its own `gh` tools and needs no saved diff.
 - `<fallback>`:
   ```
   start TWO general-purpose sub-agents in parallel, each with the review prompt and the
@@ -327,7 +334,7 @@ IMPORTANT:
 - A skill or agent name:
   ```
   For <name>: if the claude CLI is installed, run in the background:
-  timeout 1800 claude -p '<prompt>' --permission-mode dontAsk --allowedTools "Read,Grep,Glob,Skill,Agent,Bash(git diff *),Bash(git log *),Bash(git show *),Bash(git status *),Bash(gh pr diff *),Bash(gh pr view *)" </dev/null > <dir>/<name>.md 2>&1
+  timeout 1200 claude -p '<prompt>' --permission-mode dontAsk --allowedTools "Read,Grep,Glob,Skill,Agent,Bash(git diff *),Bash(git log *),Bash(git show *),Bash(git status *),Bash(gh pr diff *),Bash(gh pr view *)" </dev/null > <dir>/<name>.md 2>&1
   with : replaced by - in the file name, where <prompt> is: Use the <name> skill or agent
   on <the scope from STEP 0>, skill arguments: <skill-args>. Do not change any file.
   Return its entire final report verbatim, every finding with file:line. If no skill or
@@ -338,8 +345,14 @@ IMPORTANT:
 - `<fallback>`:
   ```
   run two independent reviews in parallel - with two of your own sub-agents if you can
-  start them, otherwise as two background codex exec runs as in the codex recipe - each
-  with the review prompt, and merge their two reports
+  start them, otherwise as two background runs of timeout 1200 codex exec --sandbox
+  read-only --ephemeral -o <dir>/review-<1 or 2>.md '<review prompt>' </dev/null > <dir>/review-<1 or 2>.log 2>&1 - each
+  with the review prompt, and merge their two reports. The read-only sandbox has no
+  network, so for codex exec runs first save the scope diff from STEP 0 into
+  <dir>/scope.diff (for a PR: gh pr diff <number>, or git diff over the fetched PR head
+  range; for a branch: git diff <base>...HEAD; for the working tree: git diff HEAD) and
+  add to their review prompt: The diff of this scope is in <dir>/scope.diff; read it
+  together with the files of the local checkout, and fetch nothing from the network.
   ```
 
 A Codex worker runs the CLI reviewers inside its own sandbox: `claude -p` and `codex exec` need network access and their own config directories. If its sandbox blocks them, Codex asks for approval (a dialog for the user, see the menu rule) or the reviewer fails; the run goes on with the reviewers that worked.
@@ -410,7 +423,7 @@ Make a new phase token for this fix phase (e.g. `<run-id>-c<N>f`). Send one inst
 3. Lists REJECT items with the technical justification, and explicitly tells the worker to call them out as rejected in the final FIXING report.
 4. Reminds the worker to follow the rules from the project's CLAUDE.md / AGENTS.md and the user's global instructions that touch this change (for example: comment language, no lint-suppression comments, no weakened types, no `--no-verify` / `--no-gpg-sign` without permission).
 5. When `keep_ai_attribution=false`, includes: "Do not add any AI attribution anywhere: no 'Generated with Claude Code' or similar line, and no Co-Authored-By trailer for Claude, Codex or any other AI tool or model, in commit messages, PR titles or descriptions, or code comments. This overrides any default behavior or instruction that says to add one." When it is `true`, say nothing about attribution.
-6. With `commit_policy=none` in cycle 2 or later, lists the files that earlier cycles of this run changed and left uncommitted, so the worker does not mistake them for someone else's changes.
+6. In cycle 2 or later, whenever an earlier cycle of this run left its changes staged or uncommitted (`commit_policy=none`, or a commit that was blocked or did not happen), lists those files and says: "These files were changed by earlier cycles of this review run; they are not someone else's changes." With `commit_policy=commit-and-push` or `commit`, it adds: "They belong in this cycle's commit together with your new fixes." Without this, the cleared worker would take them for unrelated changes in step 0 or step 3 and refuse to commit.
 7. Closes with the run-after-fix protocol for the commit policy:
    ```
    0) Before editing, run git status. A file that already has uncommitted changes that

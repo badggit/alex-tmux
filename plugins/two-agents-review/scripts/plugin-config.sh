@@ -61,7 +61,7 @@ else
 fi
 
 # The id is <plugin>@<marketplace>. The alex-tmux id is used when enabledPlugins marks it
-# true, or when no two-agents-review@* id is enabled at all. Otherwise the one enabled
+# true, or, with a warning, when no two-agents-review@* id is enabled at all. Otherwise the one enabled
 # two-agents-review@* id is used, so a plugin installed from a renamed or forked
 # marketplace keeps its own id; a disabled or leftover alex-tmux entry never wins over it.
 # Several enabled candidates without an enabled alex-tmux id are an error, because writing
@@ -71,10 +71,16 @@ PLUGIN_ID=$(printf '%s' "$CURRENT" | jq -r --arg p "$PLUGIN@" --arg d "$PLUGIN@$
   | if ($on | any(. == $d)) then $d
     elif ($on | length) == 1 then $on[0]
     elif ($on | length) > 1 then "MULTIPLE " + ($on | join(", "))
-    else $d end') || file_error "cannot read the plugin entries in $SETTINGS"
+    else "NONE" end') || file_error "cannot read the plugin entries in $SETTINGS"
 case "$PLUGIN_ID" in
   "MULTIPLE "*)
     file_error "several enabled plugin ids match and none is $PLUGIN@$DEFAULT_MARKETPLACE: ${PLUGIN_ID#MULTIPLE }; disable all but one"
+    ;;
+  NONE)
+    # Only the user settings file is read, so a fork enabled in project or local settings
+    # is invisible here and its run would not see what is written under the alex-tmux id
+    PLUGIN_ID="$PLUGIN@$DEFAULT_MARKETPLACE"
+    echo "warning: no $PLUGIN@* plugin is enabled in $SETTINGS, so $PLUGIN_ID is used; a fork enabled only in project or local settings reads its options under its own id" >&2
     ;;
 esac
 
