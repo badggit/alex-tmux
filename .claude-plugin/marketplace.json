@@ -2,7 +2,7 @@
   "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
   "name": "alex-tmux",
   "description": "Marketplace for tmux-driven Claude Code workflows. Ships the two-agents-review plugin.",
-  "version": "1.0.0",
+  "version": "1.16.0",
   "owner": {
     "name": "badggit"
   },
