@@ -2,7 +2,7 @@
 
 A Claude Code plugin marketplace with one plugin, `two-agents-review`.
 
-Repository: https://github.com/badggit/alex-tmux
+https://github.com/user-attachments/assets/d630eedf-96f9-408c-8c5f-1c8f42b0ff6b
 
 The plugin adds two skills:
 
@@ -21,12 +21,8 @@ In review-only mode the worker changes nothing, and the run ends with a report o
 
 ## Requirements
 
-- tmux, with your Claude Code session and the worker pane inside it.
-- A recent Claude Code for the supervisor, one that supports plugin settings (`userConfig`). For the worker, Claude Code (`claude`) or the Codex CLI (`codex`) on the worker pane's `PATH`.
-- A worker pane that shows a shell prompt or an idle Claude Code or Codex prompt, in the repository you want reviewed, on the right branch.
-- A worker pane at least 80 columns wide. The agents hard-wrap long lines, so in a narrower pane the ready marker is split and never detected; the supervisor stops if the pane is too narrow.
+- tmux or similar multiplexer
 - `jq` for `/two-agents-review-config`.
-- Push access to the branch's remote, unless you turn pushing off. The supervisor never force-pushes and never skips hooks or signing.
 
 ## Install
 
@@ -52,14 +48,6 @@ claude plugin update two-agents-review@alex-tmux
 ```
 
 Then restart Claude Code, or run `/reload-plugins`.
-
-Try it from a checkout without installing:
-
-```
-git clone https://github.com/badggit/alex-tmux.git
-cd alex-tmux
-claude --plugin-dir ./plugins/two-agents-review
-```
 
 ## Quick start
 
