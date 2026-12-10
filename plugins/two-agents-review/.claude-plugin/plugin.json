@@ -1,7 +1,7 @@
 {
   "name": "two-agents-review",
-  "version": "1.16.0",
-  "description": "One skill, /two-agents-review, that turns the current Claude Code session into a review supervisor for a second Claude Code instance running in another tmux pane. Each cycle the worker runs /review twice in parallel and merges the findings; the supervisor triages every finding (fix, verify first, or reject with a reason), sends the fix request, and waits for the worker to lint, test, commit and push. Repeats for 1 to 5 cycles. Explicit slash-command invocation only.",
+  "version": "1.17.0",
+  "description": "Skill /two-agents-review turns the current Claude Code session into a review supervisor for a second agent, Claude Code or Codex, in another tmux pane. It starts the worker with the configured model and effort; each cycle the worker runs the configured reviewers in parallel and merges their findings, the supervisor triages every finding (fix, verify first, or reject with a reason) and sends the fixes, which the worker lints, tests and, per the commit policy, commits and pushes. A review-only mode ends with a report of all proposed fixes. Settings apply to every repository and are edited step by step with /two-agents-review-config. Explicit slash-command invocation only.",
   "author": {
     "name": "badggit"
   },
@@ -12,6 +12,137 @@
     "tmux",
     "pull-request",
     "orchestration",
-    "review-loop"
-  ]
+    "review-loop",
+    "codex"
+  ],
+  "userConfig": {
+    "default_cycles": {
+      "type": "number",
+      "title": "Review cycles",
+      "description": "How many review cycles a run makes when the command does not say otherwise.",
+      "min": 1,
+      "max": 5,
+      "default": 3
+    },
+    "mode": {
+      "type": "string",
+      "title": "Mode",
+      "description": "review,fix: each cycle reviews, then fixes. review: each cycle only reviews, and the run ends with a report of all proposed fixes.",
+      "options": [
+        "review,fix",
+        "review"
+      ],
+      "default": "review,fix"
+    },
+    "commit_policy": {
+      "type": "string",
+      "title": "Commit policy",
+      "description": "What the worker does after each fix: commit and push, only commit, or leave the changes uncommitted.",
+      "options": [
+        "commit-and-push",
+        "commit",
+        "none"
+      ],
+      "default": "commit-and-push"
+    },
+    "keep_ai_attribution": {
+      "type": "boolean",
+      "title": "Keep AI attribution",
+      "description": "false: commits and PR texts get no 'Generated with Claude Code' line or AI co-author trailer, whatever other instructions say. true: the worker's usual attribution stays.",
+      "default": false
+    },
+    "wiki_last_only": {
+      "type": "boolean",
+      "title": "Wiki only in the last cycle",
+      "description": "true: the project wiki folder (docs/wiki/ by default) is reviewed only in the last cycle. false: in every cycle.",
+      "default": true
+    },
+    "reviewers": {
+      "type": "string",
+      "title": "Reviewers",
+      "description": "Comma-separated reviewers that run in parallel each cycle: skill or agent names (only the installed ones run), claude for a separate Claude Code CLI run, codex for a separate Codex CLI run. Empty means this default list. If none of them can run: two general review sub-agents.",
+      "default": "code-review,feature-dev:code-reviewer,alex-loop:code-reviewer"
+    },
+    "code_review_effort": {
+      "type": "string",
+      "title": "/code-review effort",
+      "description": "Effort level passed to the code-review skill when it is in the reviewer list.",
+      "options": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "default": "medium"
+    },
+    "worker_agent": {
+      "type": "string",
+      "title": "Worker agent",
+      "description": "The agent in the worker pane that runs the reviews and fixes: Claude Code or Codex.",
+      "options": [
+        "claude",
+        "codex"
+      ],
+      "default": "claude"
+    },
+    "restart_worker": {
+      "type": "boolean",
+      "title": "Restart the worker",
+      "description": "true: at the start of a run the worker pane is restarted with the worker agent, model, effort and flags below. false: the agent already running in the pane is used as is.",
+      "default": true
+    },
+    "claude_model": {
+      "type": "string",
+      "title": "Claude worker model",
+      "description": "Model alias or full name for a Claude Code worker, passed as --model. default: Claude Code's own default model. Empty means opus.",
+      "default": "opus"
+    },
+    "claude_effort": {
+      "type": "string",
+      "title": "Claude worker effort",
+      "description": "Effort for a Claude Code worker, passed as --effort. default: Claude Code's own setting.",
+      "options": [
+        "default",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "default": "medium"
+    },
+    "claude_args": {
+      "type": "string",
+      "title": "Claude worker extra flags",
+      "description": "Extra command-line flags for a Claude Code worker, for example --permission-mode auto. No shell operators.",
+      "default": ""
+    },
+    "codex_model": {
+      "type": "string",
+      "title": "Codex worker model",
+      "description": "Model for a Codex worker, passed as -m. Empty or default: Codex's own default model.",
+      "default": ""
+    },
+    "codex_effort": {
+      "type": "string",
+      "title": "Codex worker effort",
+      "description": "Reasoning effort for a Codex worker, passed as -c model_reasoning_effort. default: Codex's own setting.",
+      "options": [
+        "default",
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "default": "medium"
+    },
+    "codex_args": {
+      "type": "string",
+      "title": "Codex worker extra flags",
+      "description": "Extra command-line flags for a Codex worker, for example -s workspace-write. --no-alt-screen is always added. No shell operators.",
+      "default": ""
+    }
+  }
 }

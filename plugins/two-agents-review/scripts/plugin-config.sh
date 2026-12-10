@@ -1,0 +1,300 @@
+#!/bin/sh
+# Show and change the two-agents-review settings that Claude Code keeps in the user
+# settings file, so that nobody has to edit that JSON by hand.
+#
+# Usage:
+#   plugin-config.sh show
+#   plugin-config.sh set <key>=<value> [<key>=<value> ...]
+#   plugin-config.sh reset [<key> ...]
+#
+# Keys, types, allowed values and defaults come from the userConfig block of the
+# plugin's plugin.json. Values live in ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json
+# under pluginConfigs["<plugin>@<marketplace>"].options, where Claude Code reads them.
+#
+# "set" checks every pair before it writes anything, so one invalid pair leaves the file
+# untouched. An empty value removes the stored value, as Claude Code treats an empty
+# value as "use the default". "reset" removes the stored values of the given keys, or of
+# all keys when none is given; removed keys fall back to their defaults.
+#
+# Exit codes: 0 done, 3 settings file or jq problem (nothing written), 64 usage error or
+# invalid value (nothing written).
+set -u
+
+DEFAULT_MARKETPLACE=alex-tmux
+NL='
+'
+
+usage() {
+  echo "usage: $0 show | set <key>=<value> ... | reset [<key> ...]" >&2
+  [ -n "${1:-}" ] && echo "error: $1" >&2
+  exit 64
+}
+
+file_error() {
+  echo "error: $1" >&2
+  exit 3
+}
+
+DIR=$(cd "$(dirname "$0")" && pwd)
+MANIFEST="$DIR/../.claude-plugin/plugin.json"
+CONFIG_DIR=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
+SETTINGS="$CONFIG_DIR/settings.json"
+
+command -v jq >/dev/null 2>&1 || file_error "jq is required but was not found on PATH"
+[ -r "$MANIFEST" ] || file_error "cannot read $MANIFEST"
+PLUGIN=$(jq -r '.name' "$MANIFEST") || file_error "cannot parse $MANIFEST"
+KEYS=$(jq -r '.userConfig | keys_unsorted[]' "$MANIFEST") || file_error "no userConfig in $MANIFEST"
+
+[ $# -ge 1 ] || usage
+case "$1" in
+  show | set | reset) ;;
+  *) usage "unknown command '$1'" ;;
+esac
+
+if [ -s "$SETTINGS" ]; then
+  jq -e 'type == "object"' "$SETTINGS" >/dev/null 2>&1 ||
+    file_error "$SETTINGS is not a valid JSON object; fix it first"
+  CURRENT=$(cat "$SETTINGS") || file_error "cannot read $SETTINGS"
+else
+  CURRENT='{}'
+fi
+
+# The id is <plugin>@<marketplace>. An existing entry wins, so a plugin installed from a
+# renamed or forked marketplace keeps its own id.
+PLUGIN_ID=$(printf '%s' "$CURRENT" | jq -r --arg p "$PLUGIN@" '
+  [((.pluginConfigs // {}) | objects | keys[]), ((.enabledPlugins // {}) | objects | keys[])]
+  | map(select(startswith($p))) | first // empty')
+[ -n "$PLUGIN_ID" ] || PLUGIN_ID="$PLUGIN@$DEFAULT_MARKETPLACE"
+
+# Prints one field of a key's schema; arrays are joined with "|" because option values
+# may contain commas. A false default prints "false", not nothing.
+schema() {
+  jq -r --arg k "$1" --arg f "$2" '
+    .userConfig[$k] | if has($f) then .[$f] | (if type == "array" then join("|") else tostring end) else empty end' "$MANIFEST"
+}
+
+is_key() {
+  printf '%s\n' "$KEYS" | grep -qxF -- "$1"
+}
+
+trim() {
+  printf '%s' "$1" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'
+}
+
+normalize() {
+  n_key=$1
+  n_value=$(trim "$2")
+  if [ "$(schema "$n_key" type)" != string ] || [ -n "$(schema "$n_key" options)" ]; then
+    n_value=$(printf '%s' "$n_value" | tr -d ' ' | tr '[:upper:]' '[:lower:]')
+  fi
+  case "$n_key" in
+    reviewers) n_value=$(printf '%s' "$n_value" | tr -d ' ') ;;
+    mode) [ "$n_value" = "fix,review" ] && n_value="review,fix" ;;
+  esac
+  printf '%s' "$n_value"
+}
+
+# Sets VALUE_JSON to the value as JSON (null means "remove the stored value"), or sets
+# ERROR and returns 1. Values are expected to be normalized already.
+check_value() {
+  c_key=$1
+  c_value=$2
+  c_type=$(schema "$c_key" type)
+  c_options=$(schema "$c_key" options)
+  case "$c_value" in
+    *"$NL"*) ERROR="$c_key must be a single line"; return 1 ;;
+  esac
+  if [ -z "$c_value" ]; then
+    VALUE_JSON=null
+    return 0
+  fi
+  case "$c_type" in
+    number)
+      case "$c_value" in
+        '' | *[!0-9]*) ERROR="$c_key must be a whole number"; return 1 ;;
+      esac
+      # Leading zeros would make shell arithmetic read the number as octal
+      c_value=$(printf '%s' "$c_value" | sed 's/^0*//')
+      [ -n "$c_value" ] || c_value=0
+      [ ${#c_value} -le 6 ] || { ERROR="$c_key is out of range"; return 1; }
+      c_min=$(schema "$c_key" min)
+      c_max=$(schema "$c_key" max)
+      if { [ -n "$c_min" ] && [ "$c_value" -lt "$c_min" ]; } || { [ -n "$c_max" ] && [ "$c_value" -gt "$c_max" ]; }; then
+        ERROR="$c_key must be between ${c_min:-0} and ${c_max:-any}"
+        return 1
+      fi
+      VALUE_JSON=$c_value
+      return 0
+      ;;
+    boolean)
+      case "$c_value" in
+        true | false) VALUE_JSON=$c_value; return 0 ;;
+        *) ERROR="$c_key must be true or false"; return 1 ;;
+      esac
+      ;;
+  esac
+  if [ -n "$c_options" ]; then
+    if [ "$c_key" = mode ] && [ "$c_value" = fix ]; then
+      ERROR="mode cannot be fix alone, fixes need a review first; use review,fix or review"
+      return 1
+    fi
+    if ! printf '%s\n' "$c_options" | tr '|' '\n' | grep -qxF -- "$c_value"; then
+      ERROR="$c_key must be one of: $(printf '%s' "$c_options" | sed 's/|/ | /g')"
+      return 1
+    fi
+  else
+    case "$c_key" in
+      reviewers)
+        if [ -n "$c_value" ] && ! printf '%s' "$c_value" | LC_ALL=C grep -qE '^[A-Za-z0-9_:.-]+(,[A-Za-z0-9_:.-]+)*$'; then
+          ERROR="reviewers must be a comma-separated list of names such as code-review,codex"
+          return 1
+        fi
+        ;;
+      *_model)
+        # Same character set as launch-worker.sh accepts for a model
+        if printf '%s' "$c_value" | LC_ALL=C grep -q '[^][A-Za-z0-9._:@/-]'; then
+          ERROR="$c_key may only contain letters, digits and . _ : @ / - [ ]"
+          return 1
+        fi
+        ;;
+      *_args)
+        # The flags are typed into a shell by launch-worker.sh, which applies the same check
+        if printf '%s' "$c_value" | LC_ALL=C grep -q '[;&|$`<>(){}\\[:cntrl:]]'; then
+          ERROR="$c_key must not contain ; & | \$ \` < > ( ) { } \\ or control characters"
+          return 1
+        fi
+        c_single=$(printf '%s' "$c_value" | tr -cd "'" | wc -c | tr -d ' ')
+        c_double=$(printf '%s' "$c_value" | tr -cd '"' | wc -c | tr -d ' ')
+        if [ $((c_single % 2)) -ne 0 ] || [ $((c_double % 2)) -ne 0 ]; then
+          ERROR="$c_key has an unpaired quote"
+          return 1
+        fi
+        ;;
+    esac
+  fi
+  VALUE_JSON=$(jq -n --arg v "$c_value" '$v')
+}
+
+describe() {
+  d_type=$(schema "$1" type)
+  d_options=$(schema "$1" options)
+  if [ "$d_type" = number ]; then
+    echo "number $(schema "$1" min)-$(schema "$1" max)"
+  elif [ "$d_type" = boolean ]; then
+    echo "true | false"
+  elif [ -n "$d_options" ]; then
+    echo "one of: $(printf '%s' "$d_options" | sed 's/|/ | /g')"
+  else
+    echo "text"
+  fi
+}
+
+show() {
+  echo "settings: $SETTINGS"
+  echo "plugin: $PLUGIN_ID"
+  for key in $KEYS; do
+    default=$(schema "$key" default)
+    shown_default=${default:-(empty)}
+    stored=$(printf '%s' "$CURRENT" | jq -r --arg id "$PLUGIN_ID" --arg k "$key" '
+      .pluginConfigs[$id].options | if type == "object" and has($k) then .[$k] | (if type == "string" then "s:" + . elif type == "number" or type == "boolean" then "s:" + tostring else "x:" + tojson end) else empty end' 2>/dev/null)
+    case "$stored" in
+      "")
+        printf '%s=%s\t[default]\t%s\n' "$key" "$default" "$(describe "$key")"
+        ;;
+      s:)
+        printf '%s=\t[set, empty: the default %s applies]\t%s\n' "$key" "$shown_default" "$(describe "$key")"
+        ;;
+      s:*)
+        value=${stored#s:}
+        if check_value "$key" "$value"; then
+          printf '%s=%s\t[set]\t%s\n' "$key" "$value" "$(describe "$key")"
+        else
+          printf '%s=%s\t[set, invalid: %s; the default %s applies]\t%s\n' "$key" "$value" "$ERROR" "$shown_default" "$(describe "$key")"
+        fi
+        ;;
+      *)
+        printf '%s=%s\t[set, invalid: not a text, number or boolean; the default %s applies]\t%s\n' "$key" "${stored#x:}" "$shown_default" "$(describe "$key")"
+        ;;
+    esac
+  done
+  printf '%s' "$CURRENT" | jq -r --arg id "$PLUGIN_ID" '.pluginConfigs[$id].options | if type == "object" then keys[] else empty end' 2>/dev/null |
+    grep -vxF -e "$KEYS" | sed 's/^/unknown stored key, ignored: /'
+  return 0
+}
+
+write_settings() {
+  w_new=$(printf '%s' "$CURRENT" | jq --arg id "$PLUGIN_ID" --argjson set "$UPDATES" --argjson unset "$REMOVALS" '
+    .pluginConfigs[$id].options = (((.pluginConfigs[$id].options // {}) | delpaths([$unset[] | [.]])) + $set)
+    | if .pluginConfigs[$id].options == {} then del(.pluginConfigs[$id].options) else . end
+    | if .pluginConfigs[$id] == {} then del(.pluginConfigs[$id]) else . end
+    | if .pluginConfigs == {} then del(.pluginConfigs) else . end') ||
+    file_error "could not update the settings; $SETTINGS is unchanged"
+  mkdir -p "$CONFIG_DIR" || file_error "cannot create $CONFIG_DIR"
+  w_tmp=$(mktemp "$CONFIG_DIR/.settings.json.XXXXXX") || file_error "cannot create a temporary file in $CONFIG_DIR"
+  if ! printf '%s\n' "$w_new" >"$w_tmp" || ! jq -e 'type == "object"' "$w_tmp" >/dev/null 2>&1; then
+    rm -f "$w_tmp"
+    file_error "could not write the new settings; $SETTINGS is unchanged"
+  fi
+  # Copying the content keeps the file's permissions and any symlink, which a rename would replace
+  if ! cat "$w_tmp" >"$SETTINGS"; then
+    rm -f "$w_tmp"
+    file_error "could not write $SETTINGS"
+  fi
+  rm -f "$w_tmp"
+}
+
+command=$1
+shift
+UPDATES='{}'
+REMOVALS='[]'
+
+case "$command" in
+  show)
+    [ $# -eq 0 ] || usage "show takes no arguments"
+    show
+    ;;
+  set)
+    [ $# -ge 1 ] || usage "set needs at least one <key>=<value>"
+    for pair in "$@"; do
+      case "$pair" in
+        *=*) ;;
+        *) usage "expected <key>=<value>, got '$pair'" ;;
+      esac
+      key=${pair%%=*}
+      raw=${pair#*=}
+      is_key "$key" || usage "unknown setting '$key'; known: $(printf '%s' "$KEYS" | tr '\n' ' ')"
+      case "$raw" in
+        *"$NL"*) usage "$key must be a single line" ;;
+      esac
+      value=$(normalize "$key" "$raw")
+      check_value "$key" "$value" || usage "$ERROR"
+      if [ "$VALUE_JSON" = null ]; then
+        UPDATES=$(printf '%s' "$UPDATES" | jq -c --arg k "$key" 'del(.[$k])')
+        REMOVALS=$(printf '%s' "$REMOVALS" | jq -c --arg k "$key" '. - [$k] + [$k]')
+      else
+        UPDATES=$(printf '%s' "$UPDATES" | jq -c --arg k "$key" --argjson v "$VALUE_JSON" '.[$k] = $v')
+        REMOVALS=$(printf '%s' "$REMOVALS" | jq -c --arg k "$key" '. - [$k]')
+      fi
+    done
+    write_settings
+    printf '%s' "$UPDATES" | jq -r 'to_entries[] | "SET \(.key)=\(.value)"'
+    printf '%s' "$REMOVALS" | jq -r '.[] | "RESET \(.)"'
+    echo "settings: $SETTINGS plugin: $PLUGIN_ID"
+    ;;
+  reset)
+    if [ $# -eq 0 ]; then
+      REMOVALS=$(printf '%s' "$CURRENT" | jq -c --arg id "$PLUGIN_ID" '.pluginConfigs[$id].options | if type == "object" then keys else [] end')
+    else
+      for key in "$@"; do
+        is_key "$key" || usage "unknown setting '$key'; known: $(printf '%s' "$KEYS" | tr '\n' ' ')"
+        REMOVALS=$(printf '%s' "$REMOVALS" | jq -c --arg k "$key" '. - [$k] + [$k]')
+      done
+    fi
+    write_settings
+    printf '%s' "$REMOVALS" | jq -r '.[] | "RESET \(.)"'
+    echo "settings: $SETTINGS plugin: $PLUGIN_ID"
+    ;;
+  *)
+    usage "unknown command '$command'"
+    ;;
+esac
