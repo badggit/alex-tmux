@@ -55,7 +55,7 @@ Any setting below can be changed for this run only. A `key=value` argument, or a
 | `effort=...` | `claude_effort` or `codex_effort` of the chosen agent | that agent's effort values |
 | `args="..."` | `claude_args` or `codex_args` of the chosen agent | command-line flags |
 
-An argument that is neither the pane id, a number, `true` / `false`, a `key=value` pair nor a recognizable override is the target. If an argument could be read two ways, ask once.
+The first argument after the pane id that is not a `key=value` pair or a recognizable override is the target, even when it is a number such as a PR number (`%53 947`). A bare number after the target is the cycles, and a bare `true` / `false` after the cycles is `wiki_last_only`. To set only the cycles, without a target, use `cycles=N`. If an argument could still be read two ways, ask once.
 
 ## Settings
 
@@ -192,7 +192,7 @@ Skip this step when `restart_worker=false`.
 "${CLAUDE_PLUGIN_ROOT}/scripts/launch-worker.sh" <pane-id> <worker_agent> "<model>" <effort> "<args>"
 ```
 
-`<model>`, `<effort>` and `<args>` are the chosen agent's `*_model`, `*_effort` and `*_args`. Pass empty flags as `""`, and a model or effort of `default` as `default`: LAUNCH then leaves it to the agent's own configuration. LAUNCH exits a running Claude Code (`/exit`) or Codex (`/quit`), waits for the shell, types the launch command, sends Enter as a separate call and waits until the new agent runs. It builds the command itself:
+`<model>`, `<effort>` and `<args>` are the chosen agent's `*_model`, `*_effort` and `*_args`. Pass empty flags as `""`, and a model or effort of `default` as `default`. Flags that contain a double quote go in single quotes instead of double quotes: LAUNCH then leaves it to the agent's own configuration. LAUNCH exits a running Claude Code (`/exit`) or Codex (`/quit`), waits for the shell, types the launch command, sends Enter as a separate call and waits until the new agent runs. It builds the command itself:
 
 - Claude Code: `claude [--model '<model>'] [--effort <effort>] [args]`
 - Codex: `codex --no-alt-screen [-m '<model>'] [-c 'model_reasoning_effort="<effort>"'] [args]`
@@ -205,7 +205,7 @@ A freshly started agent may open a dialog before its prompt: Codex asks to trust
 "${CLAUDE_PLUGIN_ROOT}/scripts/wait-for-sentinel.sh" <pane-id> "<run-id>-startup" 120 8 2 <dump-dir>/startup.txt
 ```
 
-It normally exits `2` (IDLE) within a few seconds. Then capture the pane:
+It normally exits `2` (IDLE) within a few seconds; an animated screen can keep it running until the deadline (exit `1`). Whatever the exit code, capture the pane next (exit `3` with a gone pane: tell the user and STOP):
 
 - An idle prompt of the requested agent: check the model and effort it shows (Claude Code prints them in its header, for example "Opus 5.5 with medium effort"; Codex in its status line, for example "gpt-6 medium"). If they differ from what you asked for, tell the user in one line and continue.
 - A dialog or menu: follow "Never SEND into a menu or a dialog". Tell the user what it asks; after they handle it, capture again.
@@ -287,7 +287,7 @@ IMPORTANT:
   - no change in the previous cycle: "This is cycle N - no new changes since cycle N-1. Be picky."
 - Later cycles in `review` mode: "This is cycle N of a review-only run; the code has not changed since cycle 1. Earlier cycles already found: <file:line plus a few words for each finding>. Look for problems they missed; do not repeat them."
 
-`<wiki-instruction>` - for non-final cycles when `wiki_last_only=true`: "Skip docs/wiki/ (or the project's wiki folder, if it has one) in this review cycle." For the final cycle, or when `wiki_last_only=false`: "Include docs/wiki/ (or the project's wiki folder, if it has one) in the review scope."
+`<wiki-instruction>` - for non-final cycles when `wiki_last_only=true`: "Skip docs/wiki/ (or the wiki folder of the project, if it has one) in this review cycle." For the final cycle, or when `wiki_last_only=false`: "Include docs/wiki/ (or the wiki folder of the project, if it has one) in the review scope."
 
 `<reviewer list>` - the `reviewers` setting, in order, without duplicates. Include only the recipes for the listed reviewers.
 
@@ -305,7 +305,7 @@ IMPORTANT:
 - `claude`:
   ```
   For claude: run a separate Claude Code CLI with its default model in the background:
-  timeout 1800 claude -p --permission-mode dontAsk --allowedTools "Read,Grep,Glob,Bash(git diff *),Bash(git log *),Bash(git show *),Bash(git status *),Bash(gh pr diff *),Bash(gh pr view *)" '<review prompt>' </dev/null > <dir>/claude.md 2>&1
+  timeout 1800 claude -p '<review prompt>' --permission-mode dontAsk --allowedTools "Read,Grep,Glob,Bash(git diff *),Bash(git log *),Bash(git show *),Bash(git status *),Bash(gh pr diff *),Bash(gh pr view *)" </dev/null > <dir>/claude.md 2>&1
   ```
 - `codex`:
   ```
@@ -318,14 +318,14 @@ IMPORTANT:
   instruction to use a code review skill if one is available, and merge their two reports
   ```
 
-`<review prompt>` is the review prompt from STEP 1 and `<dir>` the directory made with `mktemp -d`; the worker fills both in. The review prompt goes into single quotes on a shell command line, so it must not contain a single quote: paraphrase around one.
+`<review prompt>` is the review prompt from STEP 1 and `<dir>` the directory made with `mktemp -d`; the worker fills both in. The review prompt goes into single quotes on a shell command line, so it must not contain a single quote: paraphrase around one. The prompt stays right after `-p`: `--allowedTools` takes a list, so a prompt after it would be read as one more tool name.
 
 **Recipes for a Codex worker.** Skills and agents of Claude Code are reached through the `claude` CLI:
 
 - A skill or agent name:
   ```
   For <name>: if the claude CLI is installed, run in the background:
-  timeout 1800 claude -p --permission-mode dontAsk --allowedTools "Read,Grep,Glob,Skill,Agent,Bash(git diff *),Bash(git log *),Bash(git show *),Bash(git status *),Bash(gh pr diff *),Bash(gh pr view *)" '<prompt>' </dev/null > <dir>/<name>.md 2>&1
+  timeout 1800 claude -p '<prompt>' --permission-mode dontAsk --allowedTools "Read,Grep,Glob,Skill,Agent,Bash(git diff *),Bash(git log *),Bash(git show *),Bash(git status *),Bash(gh pr diff *),Bash(gh pr view *)" </dev/null > <dir>/<name>.md 2>&1
   with : replaced by - in the file name, where <prompt> is: Use the <name> skill or agent
   on <the scope from STEP 0>, skill arguments: <skill-args>. Do not change any file.
   Return its entire final report verbatim, every finding with file:line. If no skill or

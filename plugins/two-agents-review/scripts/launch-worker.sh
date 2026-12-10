@@ -64,15 +64,18 @@ esac
 if printf '%s' "$MODEL" | LC_ALL=C grep -q '[^][A-Za-z0-9._:@/-]'; then
   usage "model '$MODEL' contains characters outside letters, digits and . _ : @ / - [ ]"
 fi
-[ "$MODEL" = default ] && MODEL=""
+if [ "$(printf '%s' "$MODEL" | tr '[:upper:]' '[:lower:]')" = default ]; then
+  MODEL=""
+fi
 [ "$EFFORT" = default ] && EFFORT=""
 if printf '%s' "$EFFORT" | LC_ALL=C grep -q '[^a-z]'; then
   usage "effort '$EFFORT' must be a lowercase word such as low, medium or high"
 fi
 # extra-args is typed into a shell: no command separators, substitutions, redirections,
-# escapes or control characters, and quotes must pair up
-if printf '%s' "$EXTRA" | LC_ALL=C grep -q '[;&|$`<>(){}\\[:cntrl:]]'; then
-  usage "extra-args must not contain ; & | \$ \` < > ( ) { } \\ or control characters"
+# escapes, history expansion (!) or control characters, and quotes must pair up. The
+# quote check only counts quotes: it catches a typo, not every badly nested quote.
+if printf '%s' "$EXTRA" | LC_ALL=C grep -q '[;&|$`<>(){}\\![:cntrl:]]'; then
+  usage "extra-args must not contain ; & | \$ \` < > ( ) { } \\ ! or control characters"
 fi
 single=$(printf '%s' "$EXTRA" | tr -cd "'" | wc -c | tr -d ' ')
 double=$(printf '%s' "$EXTRA" | tr -cd '"' | wc -c | tr -d ' ')

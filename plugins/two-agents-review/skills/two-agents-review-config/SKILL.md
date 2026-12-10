@@ -10,7 +10,7 @@ allowed-tools: Bash("${CLAUDE_PLUGIN_ROOT}/scripts/plugin-config.sh" *), Bash(${
 
 Arguments given by the user: `$ARGUMENTS`
 
-This skill edits the settings that `/two-agents-review` reads. Claude Code keeps them in the user settings file (`~/.claude/settings.json`, or the one under `CLAUDE_CONFIG_DIR`) under `pluginConfigs`, so they apply to every repository. Read and change them ONLY through the bundled script `"${CLAUDE_PLUGIN_ROOT}/scripts/plugin-config.sh"` (CONFIG below); never edit the settings file yourself. Run every CONFIG call as its own Bash call, exactly as shown, with every `key=value` pair in single quotes.
+This skill edits the settings that `/two-agents-review` reads. Claude Code keeps them in the user settings file (`~/.claude/settings.json`, or the one under `CLAUDE_CONFIG_DIR`) under `pluginConfigs`, so they apply to every repository. Read and change them ONLY through the bundled script `"${CLAUDE_PLUGIN_ROOT}/scripts/plugin-config.sh"` (CONFIG below); never edit the settings file yourself. Run every CONFIG call as its own Bash call, exactly as shown, with every `key=value` pair in single quotes; a pair whose value contains a single quote goes in double quotes instead.
 
 Talk to the user in their language. Keep setting names (`commit_policy`, ...) and values as they are.
 
@@ -34,7 +34,7 @@ Talk to the user in their language. Keep setting names (`commit_policy`, ...) an
 | `codex_effort` | reasoning effort for a Codex worker | `default`, `minimal`, `low`, `medium`, `high`, `xhigh` |
 | `codex_args` | extra flags for a Codex worker; `--no-alt-screen` is always added | flags |
 
-CONFIG checks every value. Model names may only contain letters, digits and `. _ : @ / - [ ]`; flags must not contain `; & | $ < > ( ) { } \`, a backtick or an unpaired quote, because they end up on a shell command line.
+CONFIG checks every value. Model names may only contain letters, digits and `. _ : @ / - [ ]`; flags must not contain `; & | $ < > ( ) { } \ !`, a backtick or an unpaired quote, because they end up on a shell command line.
 
 ## Step 1 - Read the current values
 

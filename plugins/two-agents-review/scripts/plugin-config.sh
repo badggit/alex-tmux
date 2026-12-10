@@ -90,6 +90,12 @@ normalize() {
   case "$n_key" in
     reviewers) n_value=$(printf '%s' "$n_value" | tr -d ' ') ;;
     mode) [ "$n_value" = "fix,review" ] && n_value="review,fix" ;;
+    *_model)
+      # launch-worker.sh only recognizes the lowercase keyword
+      if [ "$(printf '%s' "$n_value" | tr '[:upper:]' '[:lower:]')" = default ]; then
+        n_value=default
+      fi
+      ;;
   esac
   printf '%s' "$n_value"
 }
@@ -159,8 +165,8 @@ check_value() {
         ;;
       *_args)
         # The flags are typed into a shell by launch-worker.sh, which applies the same check
-        if printf '%s' "$c_value" | LC_ALL=C grep -q '[;&|$`<>(){}\\[:cntrl:]]'; then
-          ERROR="$c_key must not contain ; & | \$ \` < > ( ) { } \\ or control characters"
+        if printf '%s' "$c_value" | LC_ALL=C grep -q '[;&|$`<>(){}\\![:cntrl:]]'; then
+          ERROR="$c_key must not contain ; & | \$ \` < > ( ) { } \\ ! or control characters"
           return 1
         fi
         c_single=$(printf '%s' "$c_value" | tr -cd "'" | wc -c | tr -d ' ')
@@ -236,9 +242,9 @@ write_settings() {
     file_error "could not write the new settings; $SETTINGS is unchanged"
   fi
   # Copying the content keeps the file's permissions and any symlink, which a rename would replace
+  # On failure the settings file may be cut short, so the temporary copy is kept to restore it
   if ! cat "$w_tmp" >"$SETTINGS"; then
-    rm -f "$w_tmp"
-    file_error "could not write $SETTINGS"
+    file_error "could not write $SETTINGS; the new settings are kept in $w_tmp"
   fi
   rm -f "$w_tmp"
 }

@@ -60,6 +60,13 @@ if jq -e '.userConfig | type == "object"' "$PJ" >/dev/null 2>&1; then
     done
     grep -qF "\${user_config.$key}" "$PLUGIN/skills/two-agents-review/SKILL.md" 2>/dev/null ||
       fail "userConfig option '$key' is not used in the two-agents-review skill"
+    jq -e --arg k "$key" '.userConfig[$k] | (has("options") | not) or (.default as $d | .options | index([$d]) != null)' "$PJ" >/dev/null 2>&1 ||
+      fail "userConfig option '$key' has a default that is not one of its options"
+    # The skill falls back to its own table of built-in defaults, which must match plugin.json
+    default=$(jq -r --arg k "$key" '.userConfig[$k].default | tostring' "$PJ")
+    [ -n "$default" ] && cell="\`$default\`" || cell="empty"
+    grep -qF "| \`$key\` | [\${user_config.$key}] | $cell" "$PLUGIN/skills/two-agents-review/SKILL.md" 2>/dev/null ||
+      fail "userConfig option '$key': the skill's built-in default is not $cell"
   done
 else
   fail "plugin.json has no userConfig object"

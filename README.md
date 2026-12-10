@@ -22,7 +22,7 @@ In review-only mode the worker changes nothing, and the run ends with a report o
 ## Requirements
 
 - tmux, with your Claude Code session and the worker pane inside it.
-- Claude Code for the supervisor. For the worker, Claude Code (`claude`) or the Codex CLI (`codex`) on the worker pane's `PATH`.
+- A recent Claude Code for the supervisor, one that supports plugin settings (`userConfig`). For the worker, Claude Code (`claude`) or the Codex CLI (`codex`) on the worker pane's `PATH`.
 - A worker pane that shows a shell prompt or an idle Claude Code or Codex prompt, in the repository you want reviewed, on the right branch.
 - A worker pane at least 80 columns wide. The agents hard-wrap long lines, so in a narrower pane the ready marker is split and never detected; the supervisor stops if the pane is too narrow.
 - `jq` for `/two-agents-review-config`.
@@ -78,7 +78,7 @@ If Claude Code shows the skills only under their full names, use `/two-agents-re
 
 - `pane-id` (required): the worker's tmux pane, for example `%53`.
 - `target`: PR number, PR URL, `"current branch"` or `"working tree"`. Empty means the current branch with its uncommitted changes.
-- `cycles`: 1 to 5. Default: the `default_cycles` setting.
+- `cycles`: 1 to 5. Default: the `default_cycles` setting. A number right after the pane id is the target (a PR number), so to set only the cycles use `cycles=N`.
 - A bare `true` or `false` after the cycles sets `wiki_last_only` for this run, as in earlier versions.
 - `key=value` pairs, or a plain request such as "only review" or "do not push", change a setting for this run only.
 
@@ -151,7 +151,7 @@ The same options appear in `/config` under the plugin. Claude Code stores them i
 - `codex_effort` (default `medium`): passed as `-c model_reasoning_effort=...`: `minimal`, `low`, `medium`, `high` or `xhigh`. `default` leaves it to Codex.
 - `codex_args` (default empty): extra flags, for example `-s workspace-write`. `--no-alt-screen` is always added: without it the supervisor would see only the last screen of the worker's output.
 
-Model names may contain letters, digits and `. _ : @ / - [ ]`. Flags may not contain `; & | $ < > ( ) { } \`, backticks or unpaired quotes: they are typed into a shell.
+Model names may contain letters, digits and `. _ : @ / - [ ]`. Flags may not contain `; & | $ < > ( ) { } \ !`, backticks or unpaired quotes: they are typed into a shell.
 
 ## Worker agent
 
@@ -182,7 +182,7 @@ On its first start in a folder, Codex may ask whether to trust it, and it may of
 
 ## How waiting works
 
-The supervisor types into the worker pane only through the bundled `scripts/send-prompt.sh`. It sends the text literally, in chunks of about 4000 bytes (tmux rejects a command over about 16 KB), and then Enter as a separate call. It types only into a pane whose foreground process is the worker agent: for Claude Code `claude`, `claude-code`, a bare version number, or `node` running the Claude Code entry point; for Codex `codex`, or `node` running the Codex package. It never types into its own pane or a shell. It refuses text that starts with `!` or `#`, which the agents would treat as a shell command or a memory note.
+The supervisor types prompts into the worker agent only through the bundled `scripts/send-prompt.sh`. It sends the text literally, in chunks of about 4000 bytes (tmux rejects a command over about 16 KB), and then Enter as a separate call. It types only into a pane whose foreground process is the worker agent: for Claude Code `claude`, `claude-code`, a bare version number, or `node` running the Claude Code entry point; for Codex `codex`, or `node` running the Codex package. The script never types into the supervisor's own pane or into a shell. It refuses text that starts with `!` or `#`, which the agents would treat as a shell command or a memory note.
 
 The only text that ever goes into a shell is the launch command that the bundled `scripts/launch-worker.sh` builds from your settings, again with Enter as a separate call.
 
