@@ -16,8 +16,9 @@
 # value as "use the default". "reset" removes the stored values of the given keys, or of
 # all keys when none is given; removed keys fall back to their defaults.
 #
-# Exit codes: 0 done, 3 settings file or jq problem (nothing written), 64 usage error or
-# invalid value (nothing written).
+# Exit codes: 0 done, 3 settings file or jq problem, or several enabled plugin ids and none
+# of them the alex-tmux one (nothing written), 64 usage error or invalid value (nothing
+# written).
 set -u
 
 DEFAULT_MARKETPLACE=alex-tmux
@@ -59,12 +60,24 @@ else
   CURRENT='{}'
 fi
 
-# The id is <plugin>@<marketplace>. An existing entry wins, so a plugin installed from a
-# renamed or forked marketplace keeps its own id.
-PLUGIN_ID=$(printf '%s' "$CURRENT" | jq -r --arg p "$PLUGIN@" '
-  [((.pluginConfigs // {}) | objects | keys[]), ((.enabledPlugins // {}) | objects | keys[])]
-  | map(select(startswith($p))) | first // empty')
-[ -n "$PLUGIN_ID" ] || PLUGIN_ID="$PLUGIN@$DEFAULT_MARKETPLACE"
+# The id is <plugin>@<marketplace>. The alex-tmux id wins whenever it is present. Otherwise
+# the one enabled two-agents-review@* plugin is used, so a plugin installed from a renamed
+# or forked marketplace keeps its own id; a stale or disabled entry never wins. Several
+# enabled candidates are an error, because writing to the wrong one would look like it
+# worked while the run still used the defaults.
+PLUGIN_ID=$(printf '%s' "$CURRENT" | jq -r --arg p "$PLUGIN@" --arg d "$PLUGIN@$DEFAULT_MARKETPLACE" '
+  [((.pluginConfigs // {}) | objects | keys[]), ((.enabledPlugins // {}) | objects | keys[])] as $all
+  | if ($all | any(. == $d)) then $d
+    else [(.enabledPlugins // {}) | objects | to_entries[] | select(.value == true and (.key | startswith($p))) | .key] as $on
+    | if ($on | length) == 1 then $on[0]
+      elif ($on | length) > 1 then "MULTIPLE " + ($on | join(", "))
+      else $d end
+    end') || file_error "cannot read the plugin entries in $SETTINGS"
+case "$PLUGIN_ID" in
+  "MULTIPLE "*)
+    file_error "several enabled plugin ids match and none is $PLUGIN@$DEFAULT_MARKETPLACE: ${PLUGIN_ID#MULTIPLE }; disable all but one"
+    ;;
+esac
 
 # Prints one field of a key's schema; arrays are joined with "|" because option values
 # may contain commas. A false default prints "false", not nothing.
@@ -98,6 +111,42 @@ normalize() {
       ;;
   esac
   printf '%s' "$n_value"
+}
+
+# Shared with launch-worker.sh: keep both copies of this function identical.
+# Prints why the flags cannot be typed into a shell as written and returns 1, or returns 0.
+# Quotes are tracked in order, so an apostrophe inside double quotes is fine but an
+# unclosed quote is not. Glob and comment characters must be quoted, or the shell would
+# expand or cut them before the agent sees them.
+check_shell_args() {
+  if printf '%s' "$1" | LC_ALL=C grep -q '[;&|$`<>(){}\\![:cntrl:]]'; then
+    echo "must not contain ; & | \$ \` < > ( ) { } \\ ! or control characters"
+    return 1
+  fi
+  ARGS_TO_CHECK=$1 LC_ALL=C awk 'BEGIN {
+    s = ENVIRON["ARGS_TO_CHECK"]
+    q = ""
+    n = length(s)
+    for (i = 1; i <= n; i++) {
+      c = substr(s, i, 1)
+      if (q != "") {
+        if (c == q) q = ""
+        continue
+      }
+      if (c == "\"" || c == "\047") {
+        q = c
+        continue
+      }
+      if (index("*?[]~#", c) > 0) {
+        print "has an unquoted " c "; put it inside quotes"
+        exit 1
+      }
+    }
+    if (q != "") {
+      print "has an unclosed " q " quote"
+      exit 1
+    }
+  }'
 }
 
 # Sets VALUE_JSON to the value as JSON (null means "remove the stored value"), or sets
@@ -165,14 +214,8 @@ check_value() {
         ;;
       *_args)
         # The flags are typed into a shell by launch-worker.sh, which applies the same check
-        if printf '%s' "$c_value" | LC_ALL=C grep -q '[;&|$`<>(){}\\![:cntrl:]]'; then
-          ERROR="$c_key must not contain ; & | \$ \` < > ( ) { } \\ ! or control characters"
-          return 1
-        fi
-        c_single=$(printf '%s' "$c_value" | tr -cd "'" | wc -c | tr -d ' ')
-        c_double=$(printf '%s' "$c_value" | tr -cd '"' | wc -c | tr -d ' ')
-        if [ $((c_single % 2)) -ne 0 ] || [ $((c_double % 2)) -ne 0 ]; then
-          ERROR="$c_key has an unpaired quote"
+        if ! c_reason=$(check_shell_args "$c_value"); then
+          ERROR="$c_key $c_reason"
           return 1
         fi
         ;;
@@ -236,17 +279,27 @@ write_settings() {
     | if .pluginConfigs == {} then del(.pluginConfigs) else . end') ||
     file_error "could not update the settings; $SETTINGS is unchanged"
   mkdir -p "$CONFIG_DIR" || file_error "cannot create $CONFIG_DIR"
-  w_tmp=$(mktemp "$CONFIG_DIR/.settings.json.XXXXXX") || file_error "cannot create a temporary file in $CONFIG_DIR"
+  # The new file replaces the real target with a rename, so readers never see a half-written
+  # file and a symlink at the settings path stays in place
+  w_target=$(readlink -f "$SETTINGS" 2>/dev/null) || w_target=""
+  [ -n "$w_target" ] || w_target=$SETTINGS
+  w_dir=$(dirname "$w_target")
+  w_tmp=$(mktemp "$w_dir/.settings.json.XXXXXX") || file_error "cannot create a temporary file in $w_dir; $SETTINGS is unchanged"
   if ! printf '%s\n' "$w_new" >"$w_tmp" || ! jq -e 'type == "object"' "$w_tmp" >/dev/null 2>&1; then
     rm -f "$w_tmp"
     file_error "could not write the new settings; $SETTINGS is unchanged"
   fi
-  # Copying the content keeps the file's permissions and any symlink, which a rename would replace
-  # On failure the settings file may be cut short, so the temporary copy is kept to restore it
-  if ! cat "$w_tmp" >"$SETTINGS"; then
+  # mktemp creates the file with mode 600, which is kept only for a new settings file
+  if [ -e "$w_target" ]; then
+    w_mode=$(stat -c %a "$w_target" 2>/dev/null || stat -f %Lp "$w_target" 2>/dev/null) || w_mode=""
+    if [ -z "$w_mode" ] || ! chmod "$w_mode" "$w_tmp"; then
+      rm -f "$w_tmp"
+      file_error "cannot copy the permissions of $w_target; $SETTINGS is unchanged"
+    fi
+  fi
+  if ! mv -f "$w_tmp" "$w_target"; then
     file_error "could not write $SETTINGS; the new settings are kept in $w_tmp"
   fi
-  rm -f "$w_tmp"
 }
 
 command=$1

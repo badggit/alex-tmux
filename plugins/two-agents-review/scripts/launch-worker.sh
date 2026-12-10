@@ -5,14 +5,17 @@
 #
 # A model or effort that is empty or "default" leaves that choice to the agent's own
 # configuration. extra-args is appended to the launch command as written, so it is
-# checked for shell metacharacters first. Codex always gets --no-alt-screen, because in
-# the alternate screen the pane history holds only the last screen of its output.
+# checked first: no shell metacharacters, quotes that close, and no unquoted glob or
+# comment characters. Codex always gets --no-alt-screen, because in the alternate
+# screen the pane history holds only the last screen of its output.
 #
-# If the pane runs Claude Code or Codex, the agent is asked to exit (/exit or /quit) and
-# the script waits for the pane's shell to come back. Then it types the launch command
-# into that shell and, as a separate call, Enter, and waits until the requested agent
-# is the pane's foreground process. The only text it ever types into a shell is the
-# launch command it built itself.
+# If the pane runs Claude Code or Codex, the agent must have been started from a shell
+# in that pane: an agent that is the pane's root process is refused, because exiting it
+# would close the pane. The agent's input box is cleared with C-u, the agent is asked to
+# exit (/exit or /quit), and the script waits for the pane's shell to come back. Then it
+# cancels any pending shell input with C-c and C-u, types the launch command and, as a
+# separate call, Enter, and waits until the requested agent is the pane's foreground
+# process. The only text it ever types into a shell is the launch command it built.
 #
 # Launch commands:
 #   claude [--model '<model>'] [--effort <effort>] [extra-args]
@@ -22,8 +25,9 @@
 #   0  STARTED: the requested agent runs in the pane
 #   3  PANE_GONE, EXIT_FAILED (the old agent did not exit) or START_FAILED (the new
 #      agent did not come up, for example "command not found" or a bad flag)
-#   4  REFUSED: the supervisor's own pane, or a foreground process that is neither a
-#      supported agent nor a known shell
+#   4  REFUSED: the supervisor's own pane, a foreground process that is neither a
+#      supported agent nor a known shell, or an agent that is the pane's root process
+#      (started with "tmux split-window claude" or "exec claude", not from a shell)
 #   64 usage error, including an invalid model, effort or extra-args value
 set -u
 
@@ -71,16 +75,45 @@ fi
 if printf '%s' "$EFFORT" | LC_ALL=C grep -q '[^a-z]'; then
   usage "effort '$EFFORT' must be a lowercase word such as low, medium or high"
 fi
-# extra-args is typed into a shell: no command separators, substitutions, redirections,
-# escapes, history expansion (!) or control characters, and quotes must pair up. The
-# quote check only counts quotes: it catches a typo, not every badly nested quote.
-if printf '%s' "$EXTRA" | LC_ALL=C grep -q '[;&|$`<>(){}\\![:cntrl:]]'; then
-  usage "extra-args must not contain ; & | \$ \` < > ( ) { } \\ ! or control characters"
-fi
-single=$(printf '%s' "$EXTRA" | tr -cd "'" | wc -c | tr -d ' ')
-double=$(printf '%s' "$EXTRA" | tr -cd '"' | wc -c | tr -d ' ')
-if [ $((single % 2)) -ne 0 ] || [ $((double % 2)) -ne 0 ]; then
-  usage "extra-args has an unpaired quote"
+
+# Shared with plugin-config.sh: keep both copies of this function identical.
+# Prints why the flags cannot be typed into a shell as written and returns 1, or returns 0.
+# Quotes are tracked in order, so an apostrophe inside double quotes is fine but an
+# unclosed quote is not. Glob and comment characters must be quoted, or the shell would
+# expand or cut them before the agent sees them.
+check_shell_args() {
+  if printf '%s' "$1" | LC_ALL=C grep -q '[;&|$`<>(){}\\![:cntrl:]]'; then
+    echo "must not contain ; & | \$ \` < > ( ) { } \\ ! or control characters"
+    return 1
+  fi
+  ARGS_TO_CHECK=$1 LC_ALL=C awk 'BEGIN {
+    s = ENVIRON["ARGS_TO_CHECK"]
+    q = ""
+    n = length(s)
+    for (i = 1; i <= n; i++) {
+      c = substr(s, i, 1)
+      if (q != "") {
+        if (c == q) q = ""
+        continue
+      }
+      if (c == "\"" || c == "\047") {
+        q = c
+        continue
+      }
+      if (index("*?[]~#", c) > 0) {
+        print "has an unquoted " c "; put it inside quotes"
+        exit 1
+      }
+    }
+    if (q != "") {
+      print "has an unclosed " q " quote"
+      exit 1
+    }
+  }'
+}
+
+if ! reason=$(check_shell_args "$EXTRA"); then
+  usage "extra-args $reason"
 fi
 
 pane_gone() {
@@ -127,6 +160,17 @@ if old=$(running_agent); then
     claude) exit_command=/exit ;;
     *) exit_command=/quit ;;
   esac
+  # An agent that is the pane's root process takes the pane with it when it exits
+  root_pid=$(pane_var pane_pid) || pane_gone
+  root_command=$(ps -o comm= -p "$root_pid" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+  root_command=${root_command##*/}
+  if ! is_shell "$root_command"; then
+    echo "REFUSED pane=$PANE $old is the pane's root process ('${root_command:-unknown}'), so exiting it would close the pane; start the agent from a shell in that pane"
+    exit 4
+  fi
+  # A leftover draft in the input box would be submitted together with the exit command
+  tmux send-keys -t "$PANE" C-u || pane_gone
+  sleep 1
   printf '%s\n' "$exit_command" | "$SEND" --agent "$old" "$PANE" >/dev/null || {
     echo "EXIT_FAILED pane=$PANE could not send $exit_command to $old"
     exit 3
@@ -166,7 +210,10 @@ else
 fi
 [ -n "$EXTRA" ] && command_line="$command_line $EXTRA"
 
-# C-u clears whatever is left on the shell's input line, so the command starts clean
+# C-c cancels a pending continuation prompt (an unclosed quote or a trailing backslash),
+# which C-u alone would not; C-u then clears whatever is left on the input line
+tmux send-keys -t "$PANE" C-c || pane_gone
+sleep 1
 tmux send-keys -t "$PANE" C-u || pane_gone
 tmux send-keys -t "$PANE" -l -- "$command_line" || pane_gone
 # Enter goes out as its own call, a moment after the text, as with every prompt

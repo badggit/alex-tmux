@@ -80,6 +80,7 @@ If Claude Code shows the skills only under their full names, use `/two-agents-re
 - `target`: PR number, PR URL, `"current branch"` or `"working tree"`. Empty means the current branch with its uncommitted changes.
 - `cycles`: 1 to 5. Default: the `default_cycles` setting. A number right after the pane id is the target (a PR number), so to set only the cycles use `cycles=N`.
 - A bare `true` or `false` after the cycles sets `wiki_last_only` for this run, as in earlier versions.
+- The old positional `review-command` argument was replaced by `reviewers=`. An old-style positional argument that starts with `/` after the wiki flag, for example `/code-review` in `/two-agents-review %53 947 3 true /code-review`, is read as `reviewers=code-review`.
 - `key=value` pairs, or a plain request such as "only review" or "do not push", change a setting for this run only.
 
 Examples:
@@ -125,7 +126,7 @@ Run `/two-agents-review-config` to see and change them step by step. Shortcuts:
 /two-agents-review-config reset claude_model
 ```
 
-The same options appear in `/config` under the plugin. Claude Code stores them in your user settings (`~/.claude/settings.json`) under `pluginConfigs["two-agents-review@alex-tmux"].options`, so they apply to every repository. A setting you never changed, or left empty, uses its default; use `default` to leave a model or effort to the agent itself. You can also use `claude plugin configure two-agents-review@alex-tmux` from a terminal. A run picks up changed settings when the skill loads; in a session that was already open, run `/reload-plugins` if it still shows the old values.
+The same options appear in `/config` under the plugin. Claude Code stores them in your user settings (`~/.claude/settings.json`) under `pluginConfigs["two-agents-review@alex-tmux"].options`, so they apply to every repository. If the plugin came from a renamed or forked marketplace, the one enabled `two-agents-review@...` id is used; with several enabled ids and none of them `@alex-tmux`, `/two-agents-review-config` stops and names them. The settings file is replaced in one step, keeping its permissions and a symlink at its path. A setting you never changed, or left empty, uses its default; use `default` to leave a model or effort to the agent itself. You can also use `claude plugin configure two-agents-review@alex-tmux` from a terminal. A run picks up changed settings when the skill loads; in a session that was already open, run `/reload-plugins` if it still shows the old values.
 
 ### Run
 
@@ -143,7 +144,7 @@ The same options appear in `/config` under the plugin. Claude Code stores them i
 ### Worker
 
 - `worker_agent` (default `claude`): the agent in the worker pane, `claude` (Claude Code) or `codex` (Codex CLI).
-- `restart_worker` (default `true`): at the start of a run the supervisor exits the agent in the pane, if one runs there, and starts the worker agent with the model, effort and flags below. This ends the conversation that was open in that pane. With `false`, the agent already running in the pane is used as it is, and it must be the worker agent.
+- `restart_worker` (default `true`): at the start of a run the supervisor exits the agent in the pane, if one runs there, and starts the worker agent with the model, effort and flags below. This ends the conversation that was open in that pane. The agent must be idle and must have been started from a shell in that pane: a worker that is mid-task is not restarted (finish or stop its work first), and an agent that is the pane's root process (`tmux split-window claude`, `exec claude`) is refused, because exiting it would close the pane. With `false`, the agent already running in the pane is used as it is, and it must be the worker agent.
 - `claude_model` (default `opus`): passed as `--model`. `default` leaves it to Claude Code.
 - `claude_effort` (default `medium`): passed as `--effort`: `low`, `medium`, `high`, `xhigh` or `max`. `default` leaves it to Claude Code.
 - `claude_args` (default empty): extra flags, for example `--permission-mode auto`.
@@ -151,7 +152,7 @@ The same options appear in `/config` under the plugin. Claude Code stores them i
 - `codex_effort` (default `medium`): passed as `-c model_reasoning_effort=...`: `minimal`, `low`, `medium`, `high` or `xhigh`. `default` leaves it to Codex.
 - `codex_args` (default empty): extra flags, for example `-s workspace-write`. `--no-alt-screen` is always added: without it the supervisor would see only the last screen of the worker's output.
 
-Model names may contain letters, digits and `. _ : @ / - [ ]`. Flags may not contain `; & | $ < > ( ) { } \ !`, backticks or unpaired quotes: they are typed into a shell.
+Model names may contain letters, digits and `. _ : @ / - [ ]`. Flags are typed into a shell, so they may not contain `; & | $ < > ( ) { } \ !`, backticks or control characters, every quote must be closed, and `* ? [ ] ~ #` must be inside quotes, for example `-c 'foo=*'`. An apostrophe inside double quotes is fine.
 
 ## Worker agent
 

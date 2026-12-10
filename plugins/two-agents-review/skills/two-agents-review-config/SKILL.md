@@ -34,7 +34,7 @@ Talk to the user in their language. Keep setting names (`commit_policy`, ...) an
 | `codex_effort` | reasoning effort for a Codex worker | `default`, `minimal`, `low`, `medium`, `high`, `xhigh` |
 | `codex_args` | extra flags for a Codex worker; `--no-alt-screen` is always added | flags |
 
-CONFIG checks every value. Model names may only contain letters, digits and `. _ : @ / - [ ]`; flags must not contain `; & | $ < > ( ) { } \ !`, a backtick or an unpaired quote, because they end up on a shell command line.
+CONFIG checks every value. Model names may only contain letters, digits and `. _ : @ / - [ ]`; flags must not contain `; & | $ < > ( ) { } \ !`, a backtick or a control character, every quote must be closed, and `* ? [ ] ~ #` must be inside quotes (an apostrophe inside double quotes is fine), because the flags end up on a shell command line.
 
 ## Step 1 - Read the current values
 
@@ -42,7 +42,7 @@ CONFIG checks every value. Model names may only contain letters, digits and `. _
 "${CLAUDE_PLUGIN_ROOT}/scripts/plugin-config.sh" show
 ```
 
-It prints `settings: <path>` and `plugin: <id>`, then one line per setting: `key=value`, a tab, the source (`[default]`, `[set]`, or `[set, invalid: ...]` when a stored value is broken and the default applies), a tab, the allowed values. Exit `3` means jq is missing or the settings file is not valid JSON: show the error to the user and STOP; do not try to repair the file.
+It prints `settings: <path>` and `plugin: <id>`, then one line per setting: `key=value`, a tab, the source (`[default]`, `[set]`, or `[set, invalid: ...]` when a stored value is broken and the default applies), a tab, the allowed values. Exit `3` means jq is missing, the settings file is not valid JSON, or several enabled `two-agents-review@...` plugin ids match and none is `two-agents-review@alex-tmux`: show the error to the user and STOP; do not try to repair the file.
 
 ## Step 2 - Act on the arguments
 

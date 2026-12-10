@@ -55,7 +55,7 @@ Any setting below can be changed for this run only. A `key=value` argument, or a
 | `effort=...` | `claude_effort` or `codex_effort` of the chosen agent | that agent's effort values |
 | `args="..."` | `claude_args` or `codex_args` of the chosen agent | command-line flags |
 
-The first argument after the pane id that is not a `key=value` pair or a recognizable override is the target, even when it is a number such as a PR number (`%53 947`). A bare number after the target is the cycles, and a bare `true` / `false` after the cycles is `wiki_last_only`. To set only the cycles, without a target, use `cycles=N`. If an argument could still be read two ways, ask once.
+The first argument after the pane id that is not a `key=value` pair or a recognizable override is the target, even when it is a number such as a PR number (`%53 947`). A bare number after the target is the cycles, and a bare `true` / `false` after the cycles is `wiki_last_only`. The old positional `review-command` argument was replaced by `reviewers=`: an old-style positional argument that starts with `/` after the wiki flag, such as `/code-review` in `%53 947 3 true /code-review`, is read as `reviewers=` with the name without the slash (`reviewers=code-review`). To set only the cycles, without a target, use `cycles=N`. If an argument could still be read two ways, ask once.
 
 ## Settings
 
@@ -79,7 +79,7 @@ These are the user's plugin settings. Claude Code fills them in when the skill l
 | `codex_effort` | [${user_config.codex_effort}] | `medium` | `default`, `minimal`, `low`, `medium`, `high`, `xhigh` |
 | `codex_args` | [${user_config.codex_args}] | empty | extra flags for `codex`; LAUNCH always adds `--no-alt-screen` |
 
-Resolve every setting in this order: an override from the invocation, then the stored value, then the built-in default. An empty value always means the built-in default: Claude Code stores a cleared setting as an empty value. Fall back to the built-in default when the stored value is not one of the allowed values, or the cell shows a literal placeholder instead of a value (an older Claude Code that does not fill in plugin settings). Say in the plan (0.4) which settings fell back and why. Model names may only contain letters, digits and `. _ : @ / - [ ]`; flags must not contain `; & | $ < > ( ) { } \`, a backtick or an unpaired quote. The launch script (0.5) rejects anything else.
+Resolve every setting in this order: an override from the invocation, then the stored value, then the built-in default. An empty value always means the built-in default: Claude Code stores a cleared setting as an empty value. Fall back to the built-in default when the stored value is not one of the allowed values, or the cell shows a literal placeholder instead of a value (an older Claude Code that does not fill in plugin settings). Say in the plan (0.4) which settings fell back and why. Model names may only contain letters, digits and `. _ : @ / - [ ]`; flags must not contain `; & | $ < > ( ) { } \ !`, a backtick or a control character, every quote must be closed, and `* ? [ ] ~ #` must be inside quotes (an apostrophe inside double quotes is fine). The launch script (0.5) rejects anything else.
 
 What the settings mean:
 
@@ -162,7 +162,7 @@ tmux capture-pane -p -t <pane-id>
 - If either command errors (`can't find pane`) or the first one prints an empty line (tmux exits 0 with empty output for a missing pane), tell the user: "I cannot see tmux pane `<id>` - check `tmux list-panes -a`." STOP.
 - If `#{pane_width}` is below 80, tell the user: "Pane `<id>` is only <width> columns wide. Widen it to at least 80 columns: the agent hard-wraps long lines, so the ready marker would be split and never detected." STOP; check again only after they widen it.
 - The worker must be a different pane from your own. SEND and LAUNCH refuse your own pane with exit code `4`; if that happens, STOP and ask the user for the right pane.
-- With `restart_worker=true`, the pane must show an idle shell prompt, or an idle Claude Code or Codex prompt (LAUNCH exits that agent first). If it shows anything else (an editor, `ssh`, a running program), STOP and tell the user what you see. If the agent there is mid-task, warn the user and ask whether to proceed - the restart ends its conversation and interrupts its work.
+- With `restart_worker=true`, the pane must show an idle shell prompt, or an idle Claude Code or Codex prompt (LAUNCH exits that agent first). If it shows anything else (an editor, `ssh`, a running program), STOP and tell the user what you see. If the agent there is mid-task, do not restart it: tell the user to stop or finish that work first, and check the pane again after they say it is idle. LAUNCH does not stop a running task, and the restart ends the agent's conversation.
 - With `restart_worker=false`, the pane must already run the worker agent. Check it with `"${CLAUDE_PLUGIN_ROOT}/scripts/send-prompt.sh" --agent <worker_agent> --check <pane-id>`: it prints `OK ...` and exits `0` when the right agent runs there. On `4`, STOP and tell the user what runs in the pane (suggest `restart=true`, or starting the agent themselves). The prompt must be idle; if the agent is mid-task, warn the user and ask whether to proceed - sending a new prompt would interrupt it.
 - Note the pane's working directory; mention it in the plan below so the user can catch a wrong repository.
 
@@ -192,12 +192,12 @@ Skip this step when `restart_worker=false`.
 "${CLAUDE_PLUGIN_ROOT}/scripts/launch-worker.sh" <pane-id> <worker_agent> "<model>" <effort> "<args>"
 ```
 
-`<model>`, `<effort>` and `<args>` are the chosen agent's `*_model`, `*_effort` and `*_args`. Pass empty flags as `""`, and a model or effort of `default` as `default`. Flags that contain a double quote go in single quotes instead of double quotes: LAUNCH then leaves it to the agent's own configuration. LAUNCH exits a running Claude Code (`/exit`) or Codex (`/quit`), waits for the shell, types the launch command, sends Enter as a separate call and waits until the new agent runs. It builds the command itself:
+`<model>`, `<effort>` and `<args>` are the chosen agent's `*_model`, `*_effort` and `*_args`. Pass empty flags as `""`. Pass a model or effort of `default` as `default`: LAUNCH then leaves that choice to the agent's own configuration. Pass `<args>` in double quotes, or in single quotes when it contains a double quote; when it contains both kinds of quotes, use single quotes and write each single quote inside as `'\''`. LAUNCH clears a running Claude Code's or Codex's input box, exits the agent (`/exit` or `/quit`), waits for the shell, types the launch command, sends Enter as a separate call and waits until the new agent runs. It builds the command itself:
 
 - Claude Code: `claude [--model '<model>'] [--effort <effort>] [args]`
 - Codex: `codex --no-alt-screen [-m '<model>'] [-c 'model_reasoning_effort="<effort>"'] [args]`
 
-LAUNCH exit codes: `0` STARTED; `3` PANE_GONE, EXIT_FAILED (the old agent did not exit, for example because a menu was open) or START_FAILED (the new agent did not come up: command not found, a bad flag); `4` REFUSED (your own pane, or neither an agent nor a shell in the foreground); `64` an invalid model, effort or flags value. On anything but `0`, capture the pane, tell the user what happened in one or two lines and STOP.
+LAUNCH exit codes: `0` STARTED; `3` PANE_GONE, EXIT_FAILED (the old agent did not exit, for example because a menu was open) or START_FAILED (the new agent did not come up: command not found, a bad flag); `4` REFUSED (your own pane, neither an agent nor a shell in the foreground, or an agent that is the pane's root process, started with `tmux split-window claude` or `exec claude` instead of from a shell: exiting it would close the pane, so tell the user to start the agent from a shell in that pane); `64` an invalid model, effort or flags value. On anything but `0`, capture the pane, tell the user what happened in one or two lines and STOP.
 
 A freshly started agent may open a dialog before its prompt: Codex asks to trust the folder or offers an update, Claude Code may ask to log in or to trust the folder. Wait until the screen settles with a marker that can never appear (it was never sent anywhere), run in the background like every WAIT:
 
