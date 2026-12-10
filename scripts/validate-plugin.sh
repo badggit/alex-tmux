@@ -1,6 +1,7 @@
 #!/bin/sh
 # Validates the alex-tmux marketplace and the two-agents-review plugin: manifests,
-# name and version parity, skill frontmatter, helper scripts, and ASCII-only content.
+# name and version parity, plugin settings, skill frontmatter, helper scripts, and
+# ASCII-only content.
 # Exit 1 on any failure.
 set -u
 
@@ -8,7 +9,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PLUGIN="$ROOT/plugins/two-agents-review"
 MP="$ROOT/.claude-plugin/marketplace.json"
 PJ="$PLUGIN/.claude-plugin/plugin.json"
-SKILL="$PLUGIN/skills/two-agents-review/SKILL.md"
+SKILLS="two-agents-review two-agents-review-config"
 FAIL=0
 
 fail() {
@@ -48,26 +49,56 @@ SRC=$(jq -r '.plugins[0].source' "$MP" 2>/dev/null)
 [ "$(jq -r '.plugins[0].description // "unset"' "$MP")" = "$(jq -r .description "$PJ")" ] ||
   fail "marketplace entry description differs from plugin.json description"
 
-# --- Skill frontmatter ---
-if [ -f "$SKILL" ]; then
-  fm=$(awk 'NR == 1 && $0 == "---" { infm = 1; next } infm && $0 == "---" { exit } infm { print }' "$SKILL")
-  [ "$(printf '%s\n' "$fm" | awk -F': *' '/^name:/ { print $2; exit }')" = "two-agents-review" ] ||
-    fail "skill frontmatter name must be two-agents-review"
-  printf '%s\n' "$fm" | grep -qx 'disable-model-invocation: true' ||
-    fail "skill must keep disable-model-invocation: true (explicit invocation only)"
-  # Block scalars (">" or "|") would hide the real text from the length check below
-  if printf '%s\n' "$fm" | grep -Eq '^description:[[:space:]]*[>|]'; then
-    fail "skill description must be a single-line value, not a YAML block scalar (> or |)"
-  fi
-  desc=$(printf '%s\n' "$fm" | awk '/^description:/ { sub(/^description: *"?/, ""); sub(/"$/, ""); print; exit }')
-  [ -n "$desc" ] || fail "skill description is empty"
-  [ "${#desc}" -le 1024 ] || fail "skill description is ${#desc} chars (limit 1024)"
+# --- Plugin settings: every option needs a default, or the skill would see a raw
+# placeholder, and must be documented and used where the users and the skill read it ---
+if jq -e '.userConfig | type == "object"' "$PJ" >/dev/null 2>&1; then
+  for key in $(jq -r '.userConfig | keys_unsorted[]' "$PJ"); do
+    jq -e --arg k "$key" '.userConfig[$k] | has("default") and has("description")' "$PJ" >/dev/null 2>&1 ||
+      fail "userConfig option '$key' needs both a default and a description"
+    for doc in README.md AGENTS.md; do
+      grep -q "\`$key\`" "$ROOT/$doc" 2>/dev/null || fail "userConfig option '$key' is not documented in $doc"
+    done
+    grep -qF "\${user_config.$key}" "$PLUGIN/skills/two-agents-review/SKILL.md" 2>/dev/null ||
+      fail "userConfig option '$key' is not used in the two-agents-review skill"
+    jq -e --arg k "$key" '.userConfig[$k] | (has("options") | not) or (.default as $d | .options | index([$d]) != null)' "$PJ" >/dev/null 2>&1 ||
+      fail "userConfig option '$key' has a default that is not one of its options"
+    # The skill falls back to its own table of built-in defaults, which must match plugin.json
+    default=$(jq -r --arg k "$key" '.userConfig[$k].default | tostring' "$PJ")
+    [ -n "$default" ] && cell="\`$default\`" || cell="empty"
+    grep -qF "| \`$key\` | [\${user_config.$key}] | $cell" "$PLUGIN/skills/two-agents-review/SKILL.md" 2>/dev/null ||
+      fail "userConfig option '$key': the skill's built-in default is not $cell"
+  done
 else
-  fail "missing skill: $SKILL"
+  fail "plugin.json has no userConfig object"
 fi
 
+# --- Skills: the expected set, each with a valid frontmatter ---
+for dir in "$PLUGIN"/skills/*/; do
+  name=$(basename "$dir")
+  case " $SKILLS " in
+    *" $name "*) ;;
+    *) fail "unexpected skill directory: skills/$name" ;;
+  esac
+done
+for name in $SKILLS; do
+  skill="$PLUGIN/skills/$name/SKILL.md"
+  [ -f "$skill" ] || { fail "missing skill: $skill"; continue; }
+  fm=$(awk 'NR == 1 && $0 == "---" { infm = 1; next } infm && $0 == "---" { exit } infm { print }' "$skill")
+  [ "$(printf '%s\n' "$fm" | awk -F': *' '/^name:/ { print $2; exit }')" = "$name" ] ||
+    fail "skill frontmatter name must be $name"
+  printf '%s\n' "$fm" | grep -qx 'disable-model-invocation: true' ||
+    fail "skill $name must keep disable-model-invocation: true (explicit invocation only)"
+  # Block scalars (">" or "|") would hide the real text from the length check below
+  if printf '%s\n' "$fm" | grep -Eq '^description:[[:space:]]*[>|]'; then
+    fail "skill $name description must be a single-line value, not a YAML block scalar (> or |)"
+  fi
+  desc=$(printf '%s\n' "$fm" | awk '/^description:/ { sub(/^description: *"?/, ""); sub(/"$/, ""); print; exit }')
+  [ -n "$desc" ] || fail "skill $name description is empty"
+  [ "${#desc}" -le 1024 ] || fail "skill $name description is ${#desc} chars (limit 1024)"
+done
+
 # --- Helper scripts: syntax and executable bit (tracked mode 100755 when in git) ---
-for helper in wait-for-sentinel.sh send-prompt.sh; do
+for helper in wait-for-sentinel.sh send-prompt.sh launch-worker.sh plugin-config.sh; do
   [ -f "$PLUGIN/scripts/$helper" ] || fail "missing helper: plugins/two-agents-review/scripts/$helper"
 done
 for s in "$PLUGIN"/scripts/*.sh "$ROOT"/scripts/*.sh; do
