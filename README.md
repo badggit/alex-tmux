@@ -144,7 +144,7 @@ The same options appear in `/config` under the plugin. Claude Code stores them i
 ### Worker
 
 - `worker_agent` (default `claude`): the agent in the worker pane, `claude` (Claude Code) or `codex` (Codex CLI).
-- `restart_worker` (default `true`): at the start of a run the supervisor exits the agent in the pane, if one runs there, and starts the worker agent with the model, effort and flags below. This ends the conversation that was open in that pane. The agent must be idle and must have been started from a shell in that pane: a worker that is mid-task is not restarted (finish or stop its work first), and an agent that is the pane's root process (`tmux split-window claude`, `exec claude`) is refused, because exiting it would close the pane. With `false`, the agent already running in the pane is used as it is, and it must be the worker agent.
+- `restart_worker` (default `true`): at the start of a run the supervisor exits the agent in the pane, if one runs there, and starts the worker agent with the model, effort and flags below. This ends the conversation that was open in that pane. The agent must be idle and must have been started from a shell in that pane: a worker that is mid-task is not restarted (finish or stop its work first), and an agent that is the pane's root process (`tmux split-window claude`, `exec claude`) or runs in a pane created with a command (`tmux split-window 'cd repo && claude'`) is refused, because exiting it would close the pane. A pane that runs a script or another program is refused too. Clear any unsent text in the agent's input box first: the supervisor asks you to when it sees some. With `false`, the agent already running in the pane is used as it is, and it must be the worker agent.
 - `claude_model` (default `opus`): passed as `--model`. `default` leaves it to Claude Code.
 - `claude_effort` (default `medium`): passed as `--effort`: `low`, `medium`, `high`, `xhigh` or `max`. `default` leaves it to Claude Code.
 - `claude_args` (default empty): extra flags, for example `--permission-mode auto`.
@@ -152,7 +152,7 @@ The same options appear in `/config` under the plugin. Claude Code stores them i
 - `codex_effort` (default `medium`): passed as `-c model_reasoning_effort=...`: `minimal`, `low`, `medium`, `high` or `xhigh`. `default` leaves it to Codex.
 - `codex_args` (default empty): extra flags, for example `-s workspace-write`. `--no-alt-screen` is always added: without it the supervisor would see only the last screen of the worker's output.
 
-Model names may contain letters, digits and `. _ : @ / - [ ]`. Flags are typed into a shell, so they may not contain `; & | $ < > ( ) { } \ !`, backticks or control characters, every quote must be closed, and `* ? [ ] ~ #` must be inside quotes, for example `-c 'foo=*'`. An apostrophe inside double quotes is fine.
+Model names may contain letters, digits and `. _ : @ / - [ ]`. Flags are typed into a shell, so they may not contain `; & | $ < > ( ) { } \ !`, backticks or control characters, every quote must be closed, and `* ? [ ] ~ # ^`, and an `=` at the start of a word, must be inside quotes, for example `-c 'foo=*'`. An apostrophe inside double quotes is fine.
 
 ## Worker agent
 

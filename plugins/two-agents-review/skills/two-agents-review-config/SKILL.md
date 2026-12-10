@@ -34,7 +34,7 @@ Talk to the user in their language. Keep setting names (`commit_policy`, ...) an
 | `codex_effort` | reasoning effort for a Codex worker | `default`, `minimal`, `low`, `medium`, `high`, `xhigh` |
 | `codex_args` | extra flags for a Codex worker; `--no-alt-screen` is always added | flags |
 
-CONFIG checks every value. Model names may only contain letters, digits and `. _ : @ / - [ ]`; flags must not contain `; & | $ < > ( ) { } \ !`, a backtick or a control character, every quote must be closed, and `* ? [ ] ~ #` must be inside quotes (an apostrophe inside double quotes is fine), because the flags end up on a shell command line.
+CONFIG checks every value. Model names may only contain letters, digits and `. _ : @ / - [ ]`; flags must not contain `; & | $ < > ( ) { } \ !`, a backtick or a control character, every quote must be closed, and `* ? [ ] ~ # ^`, and an `=` at the start of a word, must be inside quotes (an apostrophe inside double quotes is fine), because the flags end up on a shell command line.
 
 ## Step 1 - Read the current values
 

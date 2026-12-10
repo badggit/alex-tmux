@@ -5,17 +5,23 @@
 #
 # A model or effort that is empty or "default" leaves that choice to the agent's own
 # configuration. extra-args is appended to the launch command as written, so it is
-# checked first: no shell metacharacters, quotes that close, and no unquoted glob or
-# comment characters. Codex always gets --no-alt-screen, because in the alternate
-# screen the pane history holds only the last screen of its output.
+# checked first: no shell metacharacters, quotes that close, and no unquoted glob,
+# comment or zsh expansion characters. Codex always gets --no-alt-screen, unless the
+# flags already carry it, because in the alternate screen the pane history holds only
+# the last screen of its output.
 #
-# If the pane runs Claude Code or Codex, the agent must have been started from a shell
-# in that pane: an agent that is the pane's root process is refused, because exiting it
-# would close the pane. The agent's input box is cleared with C-u, the agent is asked to
-# exit (/exit or /quit), and the script waits for the pane's shell to come back. Then it
-# cancels any pending shell input with C-c and C-u, types the launch command and, as a
-# separate call, Enter, and waits until the requested agent is the pane's foreground
-# process. The only text it ever types into a shell is the launch command it built.
+# The pane counts as being at a shell prompt only when its root process is a known shell
+# and that shell owns the terminal foreground; a script or program run from the shell,
+# even one named bash or sh, does not count. If the pane runs Claude Code or Codex, the
+# agent must have been started from the pane's interactive shell: an agent that is the
+# pane's root process, or one in a pane created with a start command (its "sh -c" root
+# exits together with the agent), is refused, because exiting it would close the pane.
+# The current line of the agent's input box is cleared with C-u, the agent is asked to
+# exit (/exit or /quit), and the script waits for the pane's shell to own the foreground
+# again. Then it cancels any pending shell input with C-c and C-u, types the launch
+# command and, as a separate call, Enter, and waits until the requested agent is the
+# pane's foreground process. The only text it ever types into a shell is the launch
+# command it built.
 #
 # Launch commands:
 #   claude [--model '<model>'] [--effort <effort>] [extra-args]
@@ -24,15 +30,21 @@
 # Exit codes (one status line is printed on stdout):
 #   0  STARTED: the requested agent runs in the pane
 #   3  PANE_GONE, EXIT_FAILED (the old agent did not exit) or START_FAILED (the new
-#      agent did not come up, for example "command not found" or a bad flag)
+#      agent did not come up, for example "command not found" or a bad flag; reported
+#      as soon as the shell owns the foreground again after a short grace period)
 #   4  REFUSED: the supervisor's own pane, a foreground process that is neither a
-#      supported agent nor a known shell, or an agent that is the pane's root process
-#      (started with "tmux split-window claude" or "exec claude", not from a shell)
+#      supported agent nor the pane's shell prompt (for example a running script), an
+#      agent that is the pane's root process (started with "tmux split-window claude" or
+#      "exec claude", not from a shell), or an agent in a pane created with a start
+#      command (for example "tmux split-window 'cd repo && claude'")
 #   64 usage error, including an invalid model, effort or extra-args value
 set -u
 
 EXIT_WAIT=30
 START_WAIT=60
+# The new agent must still run after this many seconds to count as started; before
+# that, a shell at its prompt may only mean the agent has not taken over yet
+START_GRACE=5
 
 DIR=$(cd "$(dirname "$0")" && pwd)
 SEND="$DIR/send-prompt.sh"
@@ -71,16 +83,30 @@ fi
 if [ "$(printf '%s' "$MODEL" | tr '[:upper:]' '[:lower:]')" = default ]; then
   MODEL=""
 fi
+# Per-run overrides reach this script as typed, so the case is not trusted
+EFFORT=$(printf '%s' "$EFFORT" | tr '[:upper:]' '[:lower:]')
 [ "$EFFORT" = default ] && EFFORT=""
-if printf '%s' "$EFFORT" | LC_ALL=C grep -q '[^a-z]'; then
-  usage "effort '$EFFORT' must be a lowercase word such as low, medium or high"
+# An effort the agent rejects would otherwise only show up as START_FAILED
+if [ -n "$EFFORT" ]; then
+  if [ "$AGENT" = claude ]; then
+    case "$EFFORT" in
+      low | medium | high | xhigh | max) ;;
+      *) usage "effort '$EFFORT' for claude must be default, low, medium, high, xhigh or max" ;;
+    esac
+  else
+    case "$EFFORT" in
+      minimal | low | medium | high | xhigh) ;;
+      *) usage "effort '$EFFORT' for codex must be default, minimal, low, medium, high or xhigh" ;;
+    esac
+  fi
 fi
 
 # Shared with plugin-config.sh: keep both copies of this function identical.
 # Prints why the flags cannot be typed into a shell as written and returns 1, or returns 0.
 # Quotes are tracked in order, so an apostrophe inside double quotes is fine but an
 # unclosed quote is not. Glob and comment characters must be quoted, or the shell would
-# expand or cut them before the agent sees them.
+# expand or cut them before the agent sees them. So must ^ (a glob character in zsh with
+# EXTENDED_GLOB) and = at the start of a word (zsh expands =name to the path of a command).
 check_shell_args() {
   if printf '%s' "$1" | LC_ALL=C grep -q '[;&|$`<>(){}\\![:cntrl:]]'; then
     echo "must not contain ; & | \$ \` < > ( ) { } \\ ! or control characters"
@@ -89,6 +115,7 @@ check_shell_args() {
   ARGS_TO_CHECK=$1 LC_ALL=C awk 'BEGIN {
     s = ENVIRON["ARGS_TO_CHECK"]
     q = ""
+    word_start = 1
     n = length(s)
     for (i = 1; i <= n; i++) {
       c = substr(s, i, 1)
@@ -96,14 +123,24 @@ check_shell_args() {
         if (c == q) q = ""
         continue
       }
-      if (c == "\"" || c == "\047") {
-        q = c
+      if (c == " " || c == "\t") {
+        word_start = 1
         continue
       }
-      if (index("*?[]~#", c) > 0) {
+      if (c == "\"" || c == "\047") {
+        q = c
+        word_start = 0
+        continue
+      }
+      if (index("*?[]~#^", c) > 0) {
         print "has an unquoted " c "; put it inside quotes"
         exit 1
       }
+      if (c == "=" && word_start) {
+        print "has a word that starts with an unquoted =; put the = inside quotes"
+        exit 1
+      }
+      word_start = 0
     }
     if (q != "") {
       print "has an unclosed " q " quote"
@@ -148,10 +185,43 @@ running_agent() {
   return 1
 }
 
+root_command() {
+  r_pid=$(pane_var pane_pid) || pane_gone
+  r_command=$(ps -o comm= -p "$r_pid" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+  printf '%s\n' "${r_command##*/}"
+}
+
+# True when the pane's root shell owns the terminal foreground, that is, it shows its own
+# prompt. A script started from that shell runs in its own process group, so it fails
+# this test even when it is named bash or sh, while pane_current_command would pass it.
+shell_at_prompt() {
+  s_pid=$(pane_var pane_pid) || pane_gone
+  is_shell "$(root_command)" || return 1
+  s_group=$(ps -o tpgid= -p "$s_pid" 2>/dev/null | tr -d ' ')
+  [ "$s_group" = "$s_pid" ]
+}
+
 tmux capture-pane -p -t "$PANE" >/dev/null 2>&1 || pane_gone
 target_id=$(pane_var pane_id) || pane_gone
 if [ -n "${TMUX_PANE:-}" ] && [ "$target_id" = "$TMUX_PANE" ]; then
   echo "REFUSED pane=$PANE is the supervisor's own pane"
+  exit 4
+fi
+
+# A pane created with a command ("tmux split-window 'cd repo && claude'") has a
+# non-interactive "sh -c" root without job control: it owns the foreground while its
+# command runs, so shell_at_prompt cannot tell it from a prompt, and it exits, closing
+# the pane, when that command ends. Only a bare shell name is accepted as a start command.
+start_command=$(tmux display-message -p -t "$PANE" '#{pane_start_command}' 2>/dev/null) || pane_gone
+start_command=$(printf '%s' "$start_command" | sed 's/^[[:space:]]*"//; s/"[[:space:]]*$//; s/^[[:space:]]*//; s/[[:space:]]*$//')
+start_ok=yes
+case "$start_command" in
+  "") ;;
+  *[[:space:]]*) start_ok=no ;;
+  *) is_shell "${start_command##*/}" || start_ok=no ;;
+esac
+if [ "$start_ok" = no ]; then
+  echo "REFUSED pane=$PANE was created with the command '$start_command', so its shell is not interactive and the pane closes when that command ends; use a pane that was opened with a plain shell"
   exit 4
 fi
 
@@ -161,14 +231,13 @@ if old=$(running_agent); then
     *) exit_command=/quit ;;
   esac
   # An agent that is the pane's root process takes the pane with it when it exits
-  root_pid=$(pane_var pane_pid) || pane_gone
-  root_command=$(ps -o comm= -p "$root_pid" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
-  root_command=${root_command##*/}
-  if ! is_shell "$root_command"; then
-    echo "REFUSED pane=$PANE $old is the pane's root process ('${root_command:-unknown}'), so exiting it would close the pane; start the agent from a shell in that pane"
+  root=$(root_command)
+  if ! is_shell "$root"; then
+    echo "REFUSED pane=$PANE $old is the pane's root process ('${root:-unknown}'), so exiting it would close the pane; start the agent from a shell in that pane"
     exit 4
   fi
-  # A leftover draft in the input box would be submitted together with the exit command
+  # Safety net only: C-u clears just the current line of the input box, so the supervisor
+  # makes sure the box is empty before it calls this script
   tmux send-keys -t "$PANE" C-u || pane_gone
   sleep 1
   printf '%s\n' "$exit_command" | "$SEND" --agent "$old" "$PANE" >/dev/null || {
@@ -177,21 +246,19 @@ if old=$(running_agent); then
   }
   waited=0
   while :; do
-    current=$(pane_var pane_current_command) || pane_gone
-    is_shell "$current" && break
+    shell_at_prompt && break
     if [ "$waited" -ge "$EXIT_WAIT" ]; then
-      echo "EXIT_FAILED pane=$PANE $old did not exit within ${EXIT_WAIT}s, foreground is '$current'"
+      current=$(pane_var pane_current_command) || pane_gone
+      echo "EXIT_FAILED pane=$PANE the pane's shell did not get the foreground back within ${EXIT_WAIT}s after $exit_command, foreground is '$current'"
       exit 3
     fi
     sleep 1
     waited=$((waited + 1))
   done
-else
+elif ! shell_at_prompt; then
   current=$(pane_var pane_current_command) || pane_gone
-  if ! is_shell "$current"; then
-    echo "REFUSED pane=$PANE runs '$current', which is neither Claude Code, Codex nor a known shell"
-    exit 4
-  fi
+  echo "REFUSED pane=$PANE runs '$current', which is neither Claude Code, Codex nor the pane's shell at its prompt (for example a running script or program)"
+  exit 4
 fi
 
 if [ "$AGENT" = claude ]; then
@@ -200,9 +267,10 @@ if [ "$AGENT" = claude ]; then
   [ -n "$EFFORT" ] && command_line="$command_line --effort $EFFORT"
 else
   command_line="codex"
-  # A repeated flag is an error for the Codex CLI, so it is added only when missing
-  case " $EXTRA " in
-    *" --no-alt-screen "*) ;;
+  # A repeated flag is an error for the Codex CLI, so it is added only when the flags do
+  # not already carry it in any form: bare, quoted or with a value (--no-alt-screen=true)
+  case "$EXTRA" in
+    *no-alt-screen*) ;;
     *) command_line="$command_line --no-alt-screen" ;;
   esac
   [ -n "$MODEL" ] && command_line="$command_line -m '$MODEL'"
@@ -225,11 +293,21 @@ while :; do
   "$SEND" --agent "$AGENT" --check "$PANE" >/dev/null 2>&1
   case $? in
     0)
-      echo "STARTED pane=$PANE agent=$AGENT command=$command_line"
-      exit 0
+      # An agent that rejects a flag is in the foreground for a moment before it exits,
+      # so it counts as started only once it is still there after the grace period
+      if [ "$waited" -ge "$START_GRACE" ]; then
+        echo "STARTED pane=$PANE agent=$AGENT command=$command_line"
+        exit 0
+      fi
       ;;
     3) pane_gone ;;
   esac
+  # An agent that fails at once (bad flag, command not found) hands the terminal back
+  # to the shell within a second, so there is no point in waiting the full START_WAIT
+  if [ "$waited" -ge "$START_GRACE" ] && shell_at_prompt; then
+    echo "START_FAILED pane=$PANE the shell is back in the foreground after ${waited}s, so $AGENT exited at once; command=$command_line"
+    exit 3
+  fi
   if [ "$waited" -ge "$START_WAIT" ]; then
     current=$(pane_var pane_current_command) || pane_gone
     echo "START_FAILED pane=$PANE foreground is '$current' after ${START_WAIT}s, command=$command_line"

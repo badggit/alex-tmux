@@ -106,7 +106,7 @@ The settings are the `userConfig` options in `plugins/two-agents-review/.claude-
 
 - Every `userConfig` option has a `default` and a `description`. An option without a default would reach the skill as a raw `${user_config.<key>}` placeholder.
 - Every option appears in the settings table of `skills/two-agents-review/SKILL.md` as `${user_config.<key>}`, in `README.md` and in the table above. The skill falls back to the built-in default for an empty, invalid or unsubstituted value, so the built-in defaults in the skill must match `plugin.json`.
-- `plugin-config.sh` is the only code that writes the settings. Its value checks must stay in line with `launch-worker.sh`: model names only letters, digits and `. _ : @ / - [ ]`; flags without shell operators, backticks, backslashes, `!`, control characters or line breaks, with every quote closed and `* ? [ ] ~ #` only inside quotes. Both scripts check flags with the same `check_shell_args` function; keep the two copies identical.
+- `plugin-config.sh` is the only code that writes the settings. Its value checks must stay in line with `launch-worker.sh`: model names only letters, digits and `. _ : @ / - [ ]`; flags without shell operators, backticks, backslashes, `!`, control characters or line breaks, with every quote closed and `* ? [ ] ~ # ^`, and an `=` at the start of a word, only inside quotes. Both scripts check flags with the same `check_shell_args` function; keep the two copies identical.
 
 ### Manifests
 

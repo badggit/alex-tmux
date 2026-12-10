@@ -16,9 +16,9 @@
 # value as "use the default". "reset" removes the stored values of the given keys, or of
 # all keys when none is given; removed keys fall back to their defaults.
 #
-# Exit codes: 0 done, 3 settings file or jq problem, or several enabled plugin ids and none
-# of them the alex-tmux one (nothing written), 64 usage error or invalid value (nothing
-# written).
+# Exit codes: 0 done, 3 settings file or jq problem, a settings symlink that cannot be
+# resolved, or several enabled plugin ids and none of them the alex-tmux one (nothing
+# written), 64 usage error or invalid value (nothing written).
 set -u
 
 DEFAULT_MARKETPLACE=alex-tmux
@@ -60,19 +60,18 @@ else
   CURRENT='{}'
 fi
 
-# The id is <plugin>@<marketplace>. The alex-tmux id wins whenever it is present. Otherwise
-# the one enabled two-agents-review@* plugin is used, so a plugin installed from a renamed
-# or forked marketplace keeps its own id; a stale or disabled entry never wins. Several
-# enabled candidates are an error, because writing to the wrong one would look like it
-# worked while the run still used the defaults.
+# The id is <plugin>@<marketplace>. The alex-tmux id is used when enabledPlugins marks it
+# true, or when no two-agents-review@* id is enabled at all. Otherwise the one enabled
+# two-agents-review@* id is used, so a plugin installed from a renamed or forked
+# marketplace keeps its own id; a disabled or leftover alex-tmux entry never wins over it.
+# Several enabled candidates without an enabled alex-tmux id are an error, because writing
+# to the wrong one would look like it worked while the run still used the defaults.
 PLUGIN_ID=$(printf '%s' "$CURRENT" | jq -r --arg p "$PLUGIN@" --arg d "$PLUGIN@$DEFAULT_MARKETPLACE" '
-  [((.pluginConfigs // {}) | objects | keys[]), ((.enabledPlugins // {}) | objects | keys[])] as $all
-  | if ($all | any(. == $d)) then $d
-    else [(.enabledPlugins // {}) | objects | to_entries[] | select(.value == true and (.key | startswith($p))) | .key] as $on
-    | if ($on | length) == 1 then $on[0]
-      elif ($on | length) > 1 then "MULTIPLE " + ($on | join(", "))
-      else $d end
-    end') || file_error "cannot read the plugin entries in $SETTINGS"
+  [(.enabledPlugins // {}) | objects | to_entries[] | select(.value == true and (.key | startswith($p))) | .key] as $on
+  | if ($on | any(. == $d)) then $d
+    elif ($on | length) == 1 then $on[0]
+    elif ($on | length) > 1 then "MULTIPLE " + ($on | join(", "))
+    else $d end') || file_error "cannot read the plugin entries in $SETTINGS"
 case "$PLUGIN_ID" in
   "MULTIPLE "*)
     file_error "several enabled plugin ids match and none is $PLUGIN@$DEFAULT_MARKETPLACE: ${PLUGIN_ID#MULTIPLE }; disable all but one"
@@ -117,7 +116,8 @@ normalize() {
 # Prints why the flags cannot be typed into a shell as written and returns 1, or returns 0.
 # Quotes are tracked in order, so an apostrophe inside double quotes is fine but an
 # unclosed quote is not. Glob and comment characters must be quoted, or the shell would
-# expand or cut them before the agent sees them.
+# expand or cut them before the agent sees them. So must ^ (a glob character in zsh with
+# EXTENDED_GLOB) and = at the start of a word (zsh expands =name to the path of a command).
 check_shell_args() {
   if printf '%s' "$1" | LC_ALL=C grep -q '[;&|$`<>(){}\\![:cntrl:]]'; then
     echo "must not contain ; & | \$ \` < > ( ) { } \\ ! or control characters"
@@ -126,6 +126,7 @@ check_shell_args() {
   ARGS_TO_CHECK=$1 LC_ALL=C awk 'BEGIN {
     s = ENVIRON["ARGS_TO_CHECK"]
     q = ""
+    word_start = 1
     n = length(s)
     for (i = 1; i <= n; i++) {
       c = substr(s, i, 1)
@@ -133,14 +134,24 @@ check_shell_args() {
         if (c == q) q = ""
         continue
       }
-      if (c == "\"" || c == "\047") {
-        q = c
+      if (c == " " || c == "\t") {
+        word_start = 1
         continue
       }
-      if (index("*?[]~#", c) > 0) {
+      if (c == "\"" || c == "\047") {
+        q = c
+        word_start = 0
+        continue
+      }
+      if (index("*?[]~#^", c) > 0) {
         print "has an unquoted " c "; put it inside quotes"
         exit 1
       }
+      if (c == "=" && word_start) {
+        print "has a word that starts with an unquoted =; put the = inside quotes"
+        exit 1
+      }
+      word_start = 0
     }
     if (q != "") {
       print "has an unclosed " q " quote"
@@ -255,7 +266,12 @@ show() {
         ;;
       s:*)
         value=${stored#s:}
-        if check_value "$key" "$value"; then
+        # /config and "claude plugin configure" store values as typed, while the run
+        # reads them the way set would store them
+        normalized=$(normalize "$key" "$value")
+        if [ "$normalized" != "$value" ] && check_value "$key" "$normalized"; then
+          printf '%s=%s\t[set, normalized: %s]\t%s\n' "$key" "$value" "$normalized" "$(describe "$key")"
+        elif check_value "$key" "$value"; then
           printf '%s=%s\t[set]\t%s\n' "$key" "$value" "$(describe "$key")"
         else
           printf '%s=%s\t[set, invalid: %s; the default %s applies]\t%s\n' "$key" "$value" "$ERROR" "$shown_default" "$(describe "$key")"
@@ -271,6 +287,24 @@ show() {
   return 0
 }
 
+# Fallback for systems without readlink -f (older macOS): follows a symlink chain with
+# plain readlink. A loop or an overlong chain fails, so the link is never replaced by a file.
+resolve_link() {
+  l_path=$1
+  l_hops=0
+  while [ -L "$l_path" ]; do
+    l_hops=$((l_hops + 1))
+    [ "$l_hops" -le 40 ] || return 1
+    l_next=$(readlink "$l_path" 2>/dev/null) || return 1
+    [ -n "$l_next" ] || return 1
+    case "$l_next" in
+      /*) l_path=$l_next ;;
+      *) l_path="$(dirname "$l_path")/$l_next" ;;
+    esac
+  done
+  printf '%s\n' "$l_path"
+}
+
 write_settings() {
   w_new=$(printf '%s' "$CURRENT" | jq --arg id "$PLUGIN_ID" --argjson set "$UPDATES" --argjson unset "$REMOVALS" '
     .pluginConfigs[$id].options = (((.pluginConfigs[$id].options // {}) | delpaths([$unset[] | [.]])) + $set)
@@ -282,7 +316,8 @@ write_settings() {
   # The new file replaces the real target with a rename, so readers never see a half-written
   # file and a symlink at the settings path stays in place
   w_target=$(readlink -f "$SETTINGS" 2>/dev/null) || w_target=""
-  [ -n "$w_target" ] || w_target=$SETTINGS
+  [ -n "$w_target" ] || w_target=$(resolve_link "$SETTINGS") ||
+    file_error "cannot resolve the symlink $SETTINGS; it is unchanged"
   w_dir=$(dirname "$w_target")
   w_tmp=$(mktemp "$w_dir/.settings.json.XXXXXX") || file_error "cannot create a temporary file in $w_dir; $SETTINGS is unchanged"
   if ! printf '%s\n' "$w_new" >"$w_tmp" || ! jq -e 'type == "object"' "$w_tmp" >/dev/null 2>&1; then
