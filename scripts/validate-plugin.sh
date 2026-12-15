@@ -86,8 +86,13 @@ for name in $SKILLS; do
   fm=$(awk 'NR == 1 && $0 == "---" { infm = 1; next } infm && $0 == "---" { exit } infm { print }' "$skill")
   [ "$(printf '%s\n' "$fm" | awk -F': *' '/^name:/ { print $2; exit }')" = "$name" ] ||
     fail "skill frontmatter name must be $name"
-  printf '%s\n' "$fm" | grep -qx 'disable-model-invocation: true' ||
-    fail "skill $name must keep disable-model-invocation: true (explicit invocation only)"
+  # The review skill may be invoked by agents through the Skill tool; the settings editor stays slash-command only
+  if [ "$name" = "two-agents-review-config" ]; then
+    printf '%s\n' "$fm" | grep -qx 'disable-model-invocation: true' ||
+      fail "skill $name must keep disable-model-invocation: true (explicit invocation only)"
+  elif printf '%s\n' "$fm" | grep -q '^disable-model-invocation:'; then
+    fail "skill $name must not set disable-model-invocation (agents may invoke it by name)"
+  fi
   # Block scalars (">" or "|") would hide the real text from the length check below
   if printf '%s\n' "$fm" | grep -Eq '^description:[[:space:]]*[>|]'; then
     fail "skill $name description must be a single-line value, not a YAML block scalar (> or |)"

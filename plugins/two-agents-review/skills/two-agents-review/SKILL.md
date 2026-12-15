@@ -1,18 +1,17 @@
 ---
 name: two-agents-review
-description: "Orchestrate an iterative code review of a pull request, branch, or working tree through a second agent, Claude Code or Codex, running in another tmux pane (the ReviewAgent). The skill restarts the worker with the configured model and effort; each cycle the worker runs the configured reviewers in parallel and merges their reports, then the supervisor triages every finding (fix, verify first, or reject with a technical reason) and sends the fixes, which the worker lints, tests and, per the commit policy, commits and pushes. A review-only mode ends with a report of all proposed fixes. 1 to 5 cycles. Required argument: the worker's tmux pane id, for example %53. Optional: target, cycles, key=value overrides of the plugin settings. Run only on an explicit /two-agents-review invocation, never from a natural-language request such as 'review the PR in the other tmux window'."
+description: "Orchestrate an iterative code review of a pull request, branch, or working tree through a second agent, Claude Code or Codex, running in another tmux pane (the ReviewAgent). The skill restarts the worker with the configured model and effort; each cycle the worker runs the configured reviewers in parallel and merges their reports, then the supervisor triages every finding (fix, verify first, or reject with a technical reason) and sends the fixes, which the worker lints, tests and, per the commit policy, commits and pushes. A review-only mode ends with a report of all proposed fixes. 1 to 5 cycles. Required argument: the worker's tmux pane id, for example %53. Optional: target, cycles, key=value overrides of the plugin settings. Run on an explicit /two-agents-review invocation, or when the user, another skill or an agent explicitly asks to run the two-agents-review skill by name with a pane id. Never self-trigger from a generic request such as 'review the PR' or 'review the PR in the other tmux window'."
 argument-hint: "<pane-id> [target] [cycles] [key=value ...]"
-disable-model-invocation: true
 allowed-tools: Bash(tmux capture-pane *), Bash(tmux display-message *), Bash(tmux list-panes *), Bash(mktemp -d), Bash("${CLAUDE_PLUGIN_ROOT}/scripts/send-prompt.sh" *), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/send-prompt.sh *), Bash("${CLAUDE_PLUGIN_ROOT}/scripts/wait-for-sentinel.sh" *), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/wait-for-sentinel.sh *), Bash("${CLAUDE_PLUGIN_ROOT}/scripts/launch-worker.sh" *), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/launch-worker.sh *)
 ---
 
 # Two-Agents Review Orchestrator
 
-Arguments given by the user: `$ARGUMENTS`
+Arguments: `$ARGUMENTS`
 
 ## Invocation
 
-This skill runs ONLY when explicitly invoked via the slash command:
+This skill runs ONLY on an explicit invocation: the user types the slash command, or the user, another skill or an agent explicitly asks to run the `two-agents-review` skill by name (through the Skill tool) with the same arguments:
 
 ```
 /two-agents-review <tmux-pane-id> [target] [cycles] [key=value ...]
@@ -32,9 +31,9 @@ Examples:
 /two-agents-review %53 "working tree" reviewers=code-review,codex review-effort=high
 ```
 
-If you find yourself about to start this skill from a natural-language request like "review the PR in the other tmux window for me" - STOP and tell the user:
+If you find yourself about to start this skill on your own from a generic request like "review the PR in the other tmux window for me", with no explicit ask for `two-agents-review` by name - STOP and tell the user:
 
-> To run a tmux-driven review, type `/two-agents-review <pane-id> [target]`. I do not start without an explicit invocation.
+> To run a tmux-driven review, type `/two-agents-review <pane-id> [target]`, or ask me to run the two-agents-review skill by name. I do not start without an explicit invocation.
 
 ### Overrides for one run
 
@@ -507,7 +506,7 @@ Mark all cycle tasks completed. Leave the worker agent running in the pane. Do N
 - Does not approve permission prompts or answer dialogs in the worker pane.
 - Types into a shell only through LAUNCH, and only the launch command LAUNCH builds from the settings; SEND never types into a shell.
 - Does not switch the worker's model with `/model` (that would change the user's default model for new sessions); it restarts the worker with command-line flags instead.
-- Does not auto-trigger from natural-language asks. Explicit slash-command invocation only.
+- Does not auto-trigger from generic natural-language asks. It runs only on the slash command or on an explicit request, from the user, a skill or an agent, to run `two-agents-review` by name.
 - Does not create more than 5 cycles - diminishing returns.
 - Does not run the reviews in the current Claude session; the whole pipeline lives in the worker pane.
 
