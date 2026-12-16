@@ -22,7 +22,7 @@ Each run of `/two-agents-review`:
 
 The supervisor never reads the code under review itself. It talks to the worker only through the bundled `send-prompt.sh` (literal text, then Enter as a separate `tmux send-keys` call), `launch-worker.sh` (the only script that types into a shell, and only the launch command it builds) and `tmux capture-pane`, and waits with the bundled `wait-for-sentinel.sh` run in the background. The assembled marker (sentinel + token) is never sent to the pane, so the echoed prompt cannot look like a finished phase.
 
-Both skills must only run on an explicit slash-command invocation (`disable-model-invocation: true`), never from a natural-language request.
+`two-agents-review` runs on the slash command or when the user, another skill or an agent explicitly asks to run it by name through the Skill tool, so it has no `disable-model-invocation`; it must never self-trigger from a generic review request. `two-agents-review-config` changes settings for every repository and stays slash-command only (`disable-model-invocation: true`).
 
 ## Layout
 

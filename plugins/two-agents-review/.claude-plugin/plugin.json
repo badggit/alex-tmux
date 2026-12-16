@@ -1,7 +1,7 @@
 {
   "name": "two-agents-review",
-  "version": "1.17.0",
-  "description": "Skill /two-agents-review turns the current Claude Code session into a review supervisor for a second agent, Claude Code or Codex, in another tmux pane. It starts the worker with the configured model and effort; each cycle the worker runs the configured reviewers in parallel and merges their findings, the supervisor triages every finding (fix, verify first, or reject with a reason) and sends the fixes, which the worker lints, tests and, per the commit policy, commits and pushes. A review-only mode ends with a report of all proposed fixes. Settings apply to every repository and are edited step by step with /two-agents-review-config. Explicit slash-command invocation only.",
+  "version": "1.18.0",
+  "description": "Skill /two-agents-review turns the current Claude Code session into a review supervisor for a second agent, Claude Code or Codex, in another tmux pane. It starts the worker with the configured model and effort; each cycle the worker runs the configured reviewers in parallel and merges their findings, the supervisor triages every finding (fix, verify first, or reject with a reason) and sends the fixes, which the worker lints, tests and, per the commit policy, commits and pushes. A review-only mode ends with a report of all proposed fixes. Settings apply to every repository and are edited step by step with /two-agents-review-config. Runs only on the slash command or on an explicit request, from the user, a skill or an agent, to run the skill by name.",
   "author": {
     "name": "badggit"
   },
